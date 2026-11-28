@@ -64,7 +64,7 @@ public static class SingBoxConfigBuilder
             },
             outbounds = new object[] {
                 new { type = "direct", tag = "direct" },
-                new { type = "selector", tag = "multi-entry", outbounds = endpointTags, default_outbound = "wg-multipath", interrupt_exist_connections = true }
+                new { type = "selector", tag = "multi-entry", outbounds = endpointTags, interrupt_exist_connections = true }
             },
             route = new
             {
