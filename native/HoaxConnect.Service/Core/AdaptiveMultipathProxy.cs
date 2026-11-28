@@ -37,7 +37,7 @@ public sealed class AdaptiveMultipathProxy : IAsyncDisposable
             UdpReceiveResult received;
             try { received = await _socket.ReceiveAsync(cancellationToken); }
             catch (OperationCanceledException) { break; }
-            if (IPAddress.IsLoopback(received.RemoteEndPoint.Address))
+            if (received.RemoteEndPoint.Address.Equals(IPAddress.Loopback))
             {
                 _localPeer = received.RemoteEndPoint;
                 var sequence = _sequence++;
