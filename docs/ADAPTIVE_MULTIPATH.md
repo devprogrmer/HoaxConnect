@@ -13,7 +13,11 @@ upstream UDP socket per logical session so the upstream NAT tuple stays stable.
 Both directions use an independent 256-packet replay window; reordered packets
 are accepted once and duplicate or stale packets are discarded.
 
-The agent exposes explicit `entry` and `gateway` processes for isolated staging:
+Agents receive short-lived per-connection session keys only through the signed
+desired-state endpoint. Route Group reconciliation owns the shared relay port,
+starts the correct entry or gateway role, rotates the in-memory keyring and
+closes the socket on withdrawal. The explicit CLI remains available for an
+isolated diagnostic lab:
 
 ```sh
 HC_MULTIPATH_KEY_FILE=/var/lib/hoaxconnect/route.key \
@@ -24,7 +28,8 @@ HC_MULTIPATH_KEY_FILE=/var/lib/hoaxconnect/route.key \
 ```
 
 Use a dedicated random 32-byte binary key and firewall the gateway to the Route
-Group members. This CLI is an integration surface, not permission to deploy it
-on a shared production host. Automatic lifecycle wiring to Route Group desired
-state and the Windows outer-WireGuard datagram adapter are the remaining parts
-of option 3. Until those are complete, the release checklist stays IN_PROGRESS.
+Group members. This CLI is a diagnostic surface, not permission to deploy it on
+a shared production host. Production clients use one Turkey WireGuard identity
+and assigned address; the Windows service places its local outer-WireGuard UDP
+behind the adaptive proxy and never exposes the key to the Renderer. Field
+validation remains required before release.
