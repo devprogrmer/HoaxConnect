@@ -35,7 +35,7 @@ public sealed class AdaptiveMultipathProxyTests
         var delivered = await local.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2));
         Assert.Equal(payload, delivered.Buffer);
         await Assert.ThrowsAsync<TimeoutException>(async () =>
-            await local.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(150)));
+            await local.ReceiveAsync().WaitAsync(TimeSpan.FromMilliseconds(150)));
     }
 
     private static byte[] Downlink(byte[] uplink, byte[] key)
