@@ -86,7 +86,10 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
                 Required(client.AssignedIp), client.DnsServers is { Count: > 0 }
                     ? client.DnsServers : throw new InvalidDataException(), lease);
         }).ToArray();
-        await coordinator.ConnectAsync(new ConnectRequest(Required(input.Generation), paths, tunnelAuthorizations), cancellationToken);
+        var multipath = authorization.Multipath ?? throw new InvalidDataException();
+        await coordinator.ConnectAsync(new ConnectRequest(Required(input.Generation), paths, tunnelAuthorizations,
+            new MultipathAuthorization(Required(multipath.SessionId), Required(multipath.Key),
+                multipath.Relays is { Count: >= 2 and <= 5 } ? multipath.Relays : throw new InvalidDataException())), cancellationToken);
         return ControlResponse.Success(request.Id, coordinator.Status);
     }
 
@@ -103,7 +106,9 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
     private sealed record ControlRequest(int Version, string Id, string Method, JsonElement Params);
     private sealed record ConnectInput(string Generation, IReadOnlyList<string> ApplicationPaths, AuthorizationInput? Authorization);
     private sealed record DisconnectInput(string? Generation, string? Reason);
-    private sealed record AuthorizationInput(IReadOnlyList<PathInput>? Paths);
+    private sealed record AuthorizationInput(IReadOnlyList<PathInput>? Paths, MultipathInput? Multipath);
+    private sealed record MultipathInput([property: JsonPropertyName("session_id")] string? SessionId,
+        string? Key, IReadOnlyList<string>? Relays);
     private sealed record PathInput(NodeInput? Node, ClientInput? Client, [property: JsonPropertyName("lease_expires_at")] string? LeaseExpiresAt);
     private sealed record NodeInput(string? Endpoint, [property: JsonPropertyName("public_key")] string? PublicKey);
     private sealed record ClientInput([property: JsonPropertyName("assigned_ip")] string? AssignedIp, [property: JsonPropertyName("dns_servers")] IReadOnlyList<string>? DnsServers);

@@ -1,10 +1,15 @@
 import { createSocket, type RemoteInfo, type Socket } from "node:dgram";
 import {
-  AdaptiveMultipathReceiver, AdaptiveMultipathSender, decodeMultipathFrame,
+  AdaptiveMultipathReceiver, AdaptiveMultipathSender, decodeMultipathFrame, multipathSessionId,
   type PathQuality,
 } from "./adaptive-multipath.js";
 
 type Peer = { address: string; port: number; updatedAt: number };
+type KeySource = { key?: Buffer; resolveKey?: (sessionId: string) => Buffer | undefined };
+function keyFor(packet: Buffer, source: KeySource) {
+  const id = multipathSessionId(packet);
+  return id ? source.key ?? source.resolveKey?.(id) : undefined;
+}
 
 function bind(socket: Socket, address: string, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -23,20 +28,21 @@ function send(socket: Socket, packet: Buffer, port: number, address: string) {
  * that most recently proved ownership of that session id.
  */
 export async function openMultipathEntryRelay(options: {
-  bindAddress: string; bindPort: number; gatewayAddress: string; gatewayPort: number; key: Buffer;
-}) {
+  bindAddress: string; bindPort: number; gatewayAddress: string; gatewayPort: number;
+} & KeySource) {
   const socket = createSocket("udp4");
   const clients = new Map<string, Peer>();
   socket.on("message", (packet, remote) => {
     let frame;
-    try { frame = decodeMultipathFrame(packet, options.key); } catch { return; }
+    const key = keyFor(packet, options); if (!key) return;
+    try { frame = decodeMultipathFrame(packet, key); } catch { return; }
     const session = frame.sessionId.toString("hex");
     if (frame.direction === "uplink") {
       clients.set(session, { address: remote.address, port: remote.port, updatedAt: Date.now() });
       send(socket, packet, options.gatewayPort, options.gatewayAddress);
       return;
     }
-    if (remote.address !== options.gatewayAddress || remote.port !== options.gatewayPort) return;
+    if (remote.port !== options.gatewayPort) return;
     const client = clients.get(session);
     if (client && Date.now() - client.updatedAt <= 10 * 60_000) send(socket, packet, client.port, client.address);
   });
@@ -48,8 +54,8 @@ export async function openMultipathEntryRelay(options: {
  * preserves its NAT tuple. Replies are replicated through at most two recently
  * observed Iran entries; the client performs the matching downlink dedup. */
 export async function openMultipathGateway(options: {
-  bindAddress: string; bindPort: number; targetAddress: string; targetPort: number; key: Buffer;
-}) {
+  bindAddress: string; bindPort: number; targetAddress: string; targetPort: number;
+} & KeySource) {
   const socket = createSocket("udp4");
   const sessions = new Map<string, {
     receiver: AdaptiveMultipathReceiver; sender: AdaptiveMultipathSender;
@@ -58,15 +64,16 @@ export async function openMultipathGateway(options: {
 
   socket.on("message", (packet, remote: RemoteInfo) => {
     let frame;
-    try { frame = decodeMultipathFrame(packet, options.key); } catch { return; }
+    const key = keyFor(packet, options); if (!key) return;
+    try { frame = decodeMultipathFrame(packet, key); } catch { return; }
     if (frame.direction !== "uplink") return;
     const id = frame.sessionId.toString("hex");
     let session = sessions.get(id);
     if (!session) {
       const upstream = createSocket("udp4");
       session = {
-        receiver: new AdaptiveMultipathReceiver(options.key, "uplink"),
-        sender: new AdaptiveMultipathSender(frame.sessionId, options.key, "downlink"),
+        receiver: new AdaptiveMultipathReceiver(key, "uplink"),
+        sender: new AdaptiveMultipathSender(frame.sessionId, key, "downlink"),
         upstream, paths: new Map(), lastSeen: Date.now(),
       };
       sessions.set(id, session);

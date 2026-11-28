@@ -115,6 +115,11 @@ export class ControlClient {
         role: g.role, interfaceName: g.interface_name, linkAddress: g.link_address,
         gatewayLinkIp: g.gateway_link_ip, gatewayEndpoint: g.gateway_endpoint,
         linkPort: g.link_port, routingTable: g.routing_table, clientCidr: g.client_cidr,
+        multipathRelayPort: g.multipath_relay_port,
+        gatewayClientPort: g.gateway_client_port,
+        multipathSessions: (g.multipath_sessions ?? []).map((s: any) => ({
+          sessionId: s.session_id, key: s.key,
+        })),
         gatewayPublicKey: g.gateway_public_key,
         peers: g.peers.map((p: any) => ({ nodeId: p.node_id, publicKey: p.public_key,
           linkIp: p.link_ip, clientCidr: p.client_cidr })),

@@ -5,6 +5,7 @@ import { randomBytes } from "node:crypto";
 import { createSocket, type Socket } from "node:dgram";
 import { promisify } from "node:util";
 import type { CommandRunner } from "./wireguard.js";
+import { openMultipathEntryRelay, openMultipathGateway } from "./multipath-relay.js";
 
 export type RouteGroup = {
   groupId: string; configVersion: string; phase: "staging" | "active";
@@ -13,6 +14,8 @@ export type RouteGroup = {
   linkPort: number; routingTable: number; clientCidr: string | null;
   gatewayPublicKey: string;
   peers: Array<{ nodeId: string; publicKey: string; linkIp: string; clientCidr: string }>;
+  multipathRelayPort: number; gatewayClientPort: number;
+  multipathSessions: Array<{ sessionId: string; key: string }>;
 };
 type Owned = { groupId: string; configVersion: string; interfaceName: string;
   role: "entry" | "gateway"; routingTable: number; clientCidr: string | null;
@@ -39,6 +42,9 @@ function validate(group: RouteGroup) {
     validIp(group.gatewayLinkIp) && cidr.test(group.linkAddress) &&
     validIp(group.linkAddress.split("/")[0]!), "Invalid link address");
   assert(Number.isInteger(group.linkPort) && group.linkPort >= 1 && group.linkPort <= 65535 &&
+    Number.isInteger(group.multipathRelayPort) && group.multipathRelayPort >= 1 && group.multipathRelayPort <= 65535 &&
+    Number.isInteger(group.gatewayClientPort) && group.gatewayClientPort >= 1 && group.gatewayClientPort <= 65535 &&
+    group.multipathSessions.length <= 10_000 &&
     Number.isInteger(group.routingTable) && group.routingTable >= 20000 &&
     group.routingTable <= 60000, "Invalid route allocation");
   assert(keyPattern.test(group.gatewayPublicKey) && group.peers.length > 0 && group.peers.length <= 20 &&
@@ -53,6 +59,7 @@ function validate(group: RouteGroup) {
 export class RouteTransport {
   private readonly file: string;
   private readonly probeServers = new Map<string, Socket>();
+  private readonly multipathServers = new Map<string, { socket: Socket; keys: Map<string, Buffer>; version: string }>();
   constructor(private readonly stateDir: string, private readonly clientInterface: string,
     private readonly egressInterface: string, private readonly run: CommandRunner = defaultRunner) {
     assert(/^[A-Za-z0-9_.:-]{1,15}$/.test(clientInterface) &&
@@ -191,6 +198,8 @@ export class RouteTransport {
   private async delete(group: Owned) {
     const server = this.probeServers.get(group.groupId);
     if (server) { server.close(); this.probeServers.delete(group.groupId); }
+    const multipath = this.multipathServers.get(group.groupId);
+    if (multipath) { multipath.socket.close(); this.multipathServers.delete(group.groupId); }
     await this.deactivate(group);
     try { await this.run("ip", ["link", "del", "dev", group.interfaceName]); }
     catch { await this.run("ip", ["link", "show", "dev", group.interfaceName]).then(
@@ -242,6 +251,29 @@ export class RouteTransport {
           "allowed-ips", "0.0.0.0/0", "endpoint", endpoint, "persistent-keepalive", "5"]);
       }
       await this.run("ip", ["link", "set", "dev", group.interfaceName, "up"]);
+      const keys = new Map(group.multipathSessions.map((session) => {
+        const key = Buffer.from(session.key, "base64");
+        assert(/^[a-f0-9]{32}$/.test(session.sessionId) && key.length === 32,
+          "Invalid multipath session material");
+        return [session.sessionId, key] as const;
+      }));
+      let multipath = this.multipathServers.get(group.groupId);
+      if (multipath && multipath.version !== group.configVersion) {
+        multipath.socket.close(); this.multipathServers.delete(group.groupId); multipath = undefined;
+      }
+      if (!multipath && group.phase === "active") {
+        const gatewayHost = group.gatewayEndpoint.replace(/:\d+$/, "");
+        const socket = group.role === "gateway"
+          ? await openMultipathGateway({ bindAddress: "0.0.0.0", bindPort: group.multipathRelayPort,
+              targetAddress: "127.0.0.1", targetPort: group.gatewayClientPort,
+              resolveKey: (session) => keys.get(session) })
+          : await openMultipathEntryRelay({ bindAddress: "0.0.0.0", bindPort: group.multipathRelayPort,
+              gatewayAddress: gatewayHost, gatewayPort: group.multipathRelayPort,
+              resolveKey: (session) => keys.get(session) });
+        multipath = { socket, keys, version: group.configVersion };
+        this.multipathServers.set(group.groupId, multipath);
+      }
+      if (multipath) { multipath.keys.clear(); for (const [id, key] of keys) multipath.keys.set(id, key); }
       if (group.role === "gateway" && !this.probeServers.has(group.groupId)) {
         const server = createSocket("udp4");
         server.on("message", (payload, remote) => {

@@ -138,10 +138,10 @@ export async function registerVpnRoutes(app: FastifyInstance) {
       group_id: string; config_version: string; gateway_node_id: string;
       link_cidr: string; link_port: number; routing_table: number; phase: string;
       gateway_endpoint: string; entry_node_ids: string[];
-      node_ids: string[]; public_keys: string[]; client_cidrs: string[];
+      node_ids: string[]; public_keys: string[]; client_cidrs: string[]; gateway_listen_port: number;
     }>(`SELECT g.id AS group_id, g.config_version::text, g.gateway_node_id,
                g.link_cidr::text, g.link_port, g.routing_table, g.phase,
-               gateway.public_endpoint AS gateway_endpoint,
+               gateway.public_endpoint AS gateway_endpoint,gateway.listen_port AS gateway_listen_port,
                array_agg(e.entry_node_id ORDER BY e.priority) AS entry_node_ids,
                array_agg(e.entry_node_id ORDER BY e.priority) || ARRAY[g.gateway_node_id] AS node_ids,
                array_agg(k.public_key ORDER BY e.priority) || ARRAY[gk.public_key] AS public_keys,
@@ -157,9 +157,17 @@ export async function registerVpnRoutes(app: FastifyInstance) {
         WHERE g.phase IN ('staging','active') AND
           (g.gateway_node_id = $1 OR EXISTS (SELECT 1 FROM vpn_route_group_entries m
             WHERE m.group_id = g.id AND m.entry_node_id = $1))
-        GROUP BY g.id, gateway.public_endpoint, gk.public_key
+        GROUP BY g.id, gateway.public_endpoint, gateway.listen_port, gk.public_key
         HAVING count(*) = (SELECT count(*) FROM vpn_route_group_entries x WHERE x.group_id = g.id)
         ORDER BY g.id`, [identity.nodeId]);
+    const multipath = await pool.query<{ route_group_id: string; session_id: string; key: Buffer }>(
+      `SELECT s.route_group_id,replace(s.connection_group_id::text,'-','') AS session_id,
+              s.multipath_key AS key
+       FROM vpn_sessions s JOIN vpn_route_groups g ON g.id = s.route_group_id
+       WHERE s.status IN ('provisioning','active') AND s.lease_expires_at > now()
+         AND s.multipath_key IS NOT NULL AND
+           (g.gateway_node_id = $1 OR EXISTS (SELECT 1 FROM vpn_route_group_entries e
+             WHERE e.group_id = g.id AND e.entry_node_id = $1))`, [identity.nodeId]);
     return { data: {
       config_version: node.rows[0]?.config_version ?? "1",
       peers: peers.rows,
@@ -173,6 +181,9 @@ export async function registerVpnRoutes(app: FastifyInstance) {
           g.entry_node_ids.indexOf(identity.nodeId) + 2)}/24`,
         gateway_link_ip: ipv4Link(g.link_cidr, 1), gateway_endpoint: g.gateway_endpoint,
         link_port: g.link_port, routing_table: g.routing_table,
+        multipath_relay_port: g.link_port + 1, gateway_client_port: g.gateway_listen_port,
+        multipath_sessions: multipath.rows.filter((item) => item.route_group_id === g.group_id)
+          .map((item) => ({ session_id: item.session_id, key: item.key.toString("base64") })),
         client_cidr: identity.nodeId === g.gateway_node_id ? null :
           g.client_cidrs[g.entry_node_ids.indexOf(identity.nodeId)],
         peers: g.entry_node_ids.map((id, i) => ({

@@ -94,7 +94,8 @@ test("VPN API validates and requests two independent Iran entry paths", async ()
       node: { id, endpoint, public_key: SERVER_KEY },
       client: { assigned_ip: address, dns_servers: ["1.1.1.1"] },
       lease_expires_at: "2030-01-01T00:05:00.000Z" });
-    return { connection_group_id: "group", paths: [
+    return { connection_group_id: "group", multipath: {
+      session_id: "11111111-1111-4111-8111-111111111111", key: Buffer.alloc(32).toString("base64"), relay_port: 45921 }, paths: [
       path("iran-a", "198.51.100.20:51820", "10.88.0.2"),
       path("iran-b", "198.51.100.21:51820", "10.89.0.2")],
       lease_expires_at: "2030-01-01T00:05:00.000Z" };

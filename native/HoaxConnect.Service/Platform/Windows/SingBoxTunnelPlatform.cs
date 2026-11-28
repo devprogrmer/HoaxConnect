@@ -8,6 +8,7 @@ namespace HoaxConnect.Service.Platform.Windows;
 
 public interface ISingBoxProcessHost
 {
+    private AdaptiveMultipathProxy? _multipath;
     Task CheckAsync(string executable, string configuration, CancellationToken cancellationToken);
     Task StartAsync(string executable, string configuration, CancellationToken cancellationToken);
     Task StopAsync(CancellationToken cancellationToken);
@@ -27,6 +28,7 @@ public sealed class SingBoxTunnelPlatform(
     public async Task CleanupOwnedStateAsync(CancellationToken cancellationToken)
     {
         await processHost.StopAsync(cancellationToken);
+        if (_multipath is not null) { await _multipath.DisposeAsync(); _multipath = null; }
         if (File.Exists(ConfigurationPath)) File.Delete(ConfigurationPath);
     }
 
@@ -35,7 +37,9 @@ public sealed class SingBoxTunnelPlatform(
         VerifyEngine();
         SecureStateDirectory();
         var identity = await identities.GetIdentityAsync(cancellationToken);
-        var configuration = SingBoxConfigBuilder.Build(request, identity);
+        _multipath = new AdaptiveMultipathProxy(request.Multipath);
+        _multipath.Start();
+        var configuration = SingBoxConfigBuilder.Build(request, identity, _multipath.LocalPort);
         var temporary = ConfigurationPath + ".tmp";
         await File.WriteAllTextAsync(temporary, configuration, cancellationToken);
         File.Move(temporary, ConfigurationPath, true);

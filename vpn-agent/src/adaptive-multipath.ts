@@ -74,6 +74,11 @@ export function decodeMultipathFrame(packet: Buffer, key: Buffer): DecodedMultip
   };
 }
 
+export function multipathSessionId(packet: Buffer): string | null {
+  if (packet.length < MULTIPATH_FRAME_OVERHEAD || !packet.subarray(0, 4).equals(magic) || packet[4] !== version) return null;
+  return packet.subarray(8, 24).toString("hex");
+}
+
 /** A bounded 256-packet replay window. It accepts reordering but never delivers a duplicate. */
 export class MultipathReplayWindow {
   private highest = -1n;

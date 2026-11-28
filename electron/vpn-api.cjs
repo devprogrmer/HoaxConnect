@@ -41,7 +41,10 @@ function validateMultiAuthorization(value) {
       !requiredString(value.connection_group_id) ||
       !Array.isArray(value.paths) || value.paths.length < 2 || value.paths.length > 5 ||
       new Set(value.paths.map((path) => path?.node?.id)).size !== value.paths.length ||
-      !requiredString(value.lease_expires_at) || !Number.isFinite(Date.parse(value.lease_expires_at))) {
+      !requiredString(value.lease_expires_at) || !Number.isFinite(Date.parse(value.lease_expires_at)) ||
+      !value.multipath || !/^[0-9a-f-]{36}$/i.test(value.multipath.session_id || "") ||
+      !/^[A-Za-z0-9+/]{43}=$/.test(value.multipath.key || "") ||
+      !Number.isInteger(value.multipath.relay_port) || value.multipath.relay_port < 1 || value.multipath.relay_port > 65535) {
     throw new Error("The Backend returned an invalid multi-entry authorization.");
   }
   value.paths.forEach(validateAuthorization);

@@ -92,7 +92,7 @@ public sealed class TunnelCoordinatorTests
         [
             new TunnelAuthorization("vpn-a.example.test:51820", new string('A', 44), "10.7.0.2/32", ["1.1.1.1"], DateTimeOffset.UtcNow.AddMinutes(5)),
             new TunnelAuthorization("vpn-b.example.test:51820", new string('B', 44), "10.8.0.2/32", ["1.1.1.1"], DateTimeOffset.UtcNow.AddMinutes(5))
-        ]);
+        ], new MultipathAuthorization(Guid.NewGuid().ToString(), Convert.ToBase64String(new byte[32]), ["198.51.100.20:45921", "198.51.100.21:45921"]));
 
     private sealed class FakePlatform : ITunnelPlatform
     {

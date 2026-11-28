@@ -288,11 +288,15 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
       const data = response.json().data;
       assert.equal(data.paths.length, 2);
       assert.deepEqual(data.paths.map((item: any) => item.node.id), multiNodeIds.slice(1));
-      assert.equal(new Set(data.paths.map((item: any) => item.client.assigned_ip)).size, 2);
-      const rows = await pool.query(`SELECT connection_group_id,status::text
+      assert.equal(new Set(data.paths.map((item: any) => item.client.assigned_ip)).size, 1);
+      assert.equal(new Set(data.paths.map((item: any) => item.node.public_key)).size, 1);
+      assert.match(data.multipath.key, /^[A-Za-z0-9+/]{43}=$/);
+      const rows = await pool.query(`SELECT connection_group_id,status::text,vpn_node_id,octet_length(multipath_key) AS key_length
         FROM vpn_sessions WHERE connection_group_id = $1`, [data.connection_group_id]);
-      assert.equal(rows.rowCount, 2);
+      assert.equal(rows.rowCount, 1);
       assert.ok(rows.rows.every((row: any) => row.status === "provisioning"));
+      assert.equal(rows.rows[0].vpn_node_id, multiNodeIds[0]);
+      assert.equal(rows.rows[0].key_length, 32);
       assert.equal((await authorizeMulti(5)).json().error.code, "VPN_MULTI_ENTRY_UNAVAILABLE");
     });
 
@@ -349,8 +353,8 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
     });
   } finally {
     await app.close();
-    if (multiGroupId) await pool.query("DELETE FROM vpn_route_groups WHERE id = $1", [multiGroupId]);
     if (ids.user) await pool.query("DELETE FROM users WHERE id = $1", [ids.user]);
+    if (multiGroupId) await pool.query("DELETE FROM vpn_route_groups WHERE id = $1", [multiGroupId]);
     if (multiNodeIds.length) await pool.query("DELETE FROM vpn_nodes WHERE id = ANY($1::uuid[])", [multiNodeIds]);
     if (ids.admin) await pool.query("DELETE FROM admin_accounts WHERE id = $1", [ids.admin]);
     if (ids.node) await pool.query("DELETE FROM vpn_nodes WHERE id = $1", [ids.node]);
