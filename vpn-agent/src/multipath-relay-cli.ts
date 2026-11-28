@@ -26,6 +26,7 @@ async function run() {
   const socket = mode === "entry"
     ? await openMultipathEntryRelay({ bindAddress, bindPort, gatewayAddress: targetAddress, gatewayPort: targetPort, key })
     : await openMultipathGateway({ bindAddress, bindPort, targetAddress, targetPort, key });
+  socket.ref();
   process.stdout.write(`HC_MULTIPATH_RELAY_READY mode=${mode} address=${bindAddress}:${bindPort}\n`);
   const stop = () => socket.close(() => process.exit(0));
   process.once("SIGINT", stop); process.once("SIGTERM", stop);

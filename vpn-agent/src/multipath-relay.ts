@@ -47,6 +47,7 @@ export async function openMultipathEntryRelay(options: {
     if (client && Date.now() - client.updatedAt <= 10 * 60_000) send(socket, packet, client.port, client.address);
   });
   await bind(socket, options.bindAddress, options.bindPort);
+  socket.unref();
   return socket;
 }
 
@@ -97,6 +98,7 @@ export async function openMultipathGateway(options: {
     if (payload) session.upstream.send(payload, options.targetPort, options.targetAddress);
   });
   await bind(socket, options.bindAddress, options.bindPort);
+  socket.unref();
 
   const cleanup = setInterval(() => {
     for (const [id, session] of sessions) {

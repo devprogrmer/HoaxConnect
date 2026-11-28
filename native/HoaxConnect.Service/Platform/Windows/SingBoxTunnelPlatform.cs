@@ -8,7 +8,6 @@ namespace HoaxConnect.Service.Platform.Windows;
 
 public interface ISingBoxProcessHost
 {
-    private AdaptiveMultipathProxy? _multipath;
     Task CheckAsync(string executable, string configuration, CancellationToken cancellationToken);
     Task StartAsync(string executable, string configuration, CancellationToken cancellationToken);
     Task StopAsync(CancellationToken cancellationToken);
@@ -23,6 +22,7 @@ public sealed class SingBoxTunnelPlatform(
     ITunnelIdentityProvider identities,
     ISingBoxProcessHost processHost) : ITunnelPlatform
 {
+    private AdaptiveMultipathProxy? _multipath;
     private string ConfigurationPath => Path.Combine(stateDirectory, "active.json");
 
     public async Task CleanupOwnedStateAsync(CancellationToken cancellationToken)
