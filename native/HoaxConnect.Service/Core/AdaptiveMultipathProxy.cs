@@ -16,6 +16,9 @@ public sealed class AdaptiveMultipathProxy : IAsyncDisposable
     private readonly ReplayWindow _downlink = new();
     private IPEndPoint? _localPeer;
     private ulong _sequence;
+    private readonly long[] _lastReplyTicks = new long[5];
+    private int _activePath;
+    private long _startedTicks = Environment.TickCount64;
     private Task? _loop;
     public int LocalPort => ((IPEndPoint)_socket.Client.LocalEndPoint!).Port;
 
@@ -41,13 +44,24 @@ public sealed class AdaptiveMultipathProxy : IAsyncDisposable
             {
                 _localPeer = received.RemoteEndPoint;
                 var sequence = _sequence++;
-                for (var index = 0; index < Math.Min(2, _relays.Length); index++)
+                var activeFresh = Environment.TickCount64 - Volatile.Read(ref _lastReplyTicks[_activePath]) < 250;
+                var warm = Environment.TickCount64 - _startedTicks < 1_000;
+                var pathCount = warm || !activeFresh ? Math.Min(2, _relays.Length) : 1;
+                for (var offset = 0; offset < pathCount; offset++)
+                {
+                    var index = offset == 0 ? _activePath : (_activePath + 1) % _relays.Length;
                     await _socket.SendAsync(Encode(received.Buffer, false, sequence, (byte)index), _relays[index], cancellationToken);
+                }
                 continue;
             }
-            var payload = Decode(received.Buffer, true, _downlink);
-            if (payload is not null && _localPeer is not null)
-                await _socket.SendAsync(payload, _localPeer, cancellationToken);
+            var frame = Decode(received.Buffer, true, _downlink);
+            if (frame is not null)
+            {
+                var path = Math.Min(frame.Value.PathId, (byte)(_relays.Length - 1));
+                Volatile.Write(ref _lastReplyTicks[path], Environment.TickCount64);
+                if (Environment.TickCount64 - Volatile.Read(ref _lastReplyTicks[_activePath]) >= 250) _activePath = path;
+                if (_localPeer is not null) await _socket.SendAsync(frame.Value.Payload, _localPeer, cancellationToken);
+            }
         }
     }
 
@@ -66,7 +80,7 @@ public sealed class AdaptiveMultipathProxy : IAsyncDisposable
         return [.. authenticated, .. tag.AsSpan(0, 16)];
     }
 
-    private byte[]? Decode(byte[] packet, bool downlink, ReplayWindow replay)
+    private (byte[] Payload, byte PathId)? Decode(byte[] packet, bool downlink, ReplayWindow replay)
     {
         if (packet.Length < 50 || !packet.AsSpan(0, 4).SequenceEqual("HCMP"u8) || packet[4] != 1 || packet[5] != (downlink ? 1 : 0) ||
             !packet.AsSpan(8, 16).SequenceEqual(_sessionId)) return null;
@@ -77,7 +91,7 @@ public sealed class AdaptiveMultipathProxy : IAsyncDisposable
         if (!CryptographicOperations.FixedTimeEquals(expected.AsSpan(0, 16), packet.AsSpan(34 + length, 16))) return null;
         var sequence = BinaryPrimitives.ReadUInt64BigEndian(packet.AsSpan(24, 8));
         if (!replay.Accept(sequence)) return null;
-        return packet.AsSpan(34, length).ToArray();
+        return (packet.AsSpan(34, length).ToArray(), packet[6]);
     }
 
     private static IPEndPoint ParseEndpoint(string value)
