@@ -124,6 +124,21 @@ declare global {
     };
   }
 
+  interface HoaxGameFieldRun {
+    id: string;
+    game: "pubg" | "warzone";
+    isp: { name: string; access: string };
+    startedAt: string;
+    endedAt: string | null;
+    samples: unknown[];
+    evaluation: null | { pass: boolean; gates: Record<string, boolean>; metrics: Record<string, number | boolean | null> };
+    evidenceHash?: string;
+  }
+
+  type HoaxGameFieldResponse =
+    | { ok: true; run?: HoaxGameFieldRun | null; report?: HoaxGameFieldRun; reportPath?: string }
+    | { ok: false; error: { code: string; message: string } };
+
   type HoaxUpdateStatus =
     | "idle"
     | "checking"
@@ -703,8 +718,10 @@ declare global {
     };
 
     game: {
-      scan():
-        Promise<HoaxGameScanResult>;
+      scan(): Promise<HoaxGameScanResult>;
+      fieldStart(input: { game: "pubg" | "warzone"; ispName: string; accessType: string }): Promise<HoaxGameFieldResponse>;
+      fieldStatus(): Promise<HoaxGameFieldResponse>;
+      fieldFinish(): Promise<HoaxGameFieldResponse>;
     };
 
     updater: {

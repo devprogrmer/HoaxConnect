@@ -601,6 +601,10 @@ export default function App() {
 
   const [gameScan, setGameScan] =
     useState<HoaxGameScanResult | null>(null);
+  const [fieldGame, setFieldGame] = useState<"pubg" | "warzone">("pubg");
+  const [fieldIsp, setFieldIsp] = useState("");
+  const [fieldAccess, setFieldAccess] = useState("FTTH");
+  const [fieldRun, setFieldRun] = useState<HoaxGameFieldRun | null>(null);
 
   const [networkTesting, setNetworkTesting] = useState(false);
   const [networkProgress, setNetworkProgress] = useState(0);
@@ -711,6 +715,8 @@ export default function App() {
 
         if (!disposed) {
           setGameScan(result);
+          const field = await window.hoax!.game.fieldStatus();
+          if (field.ok) setFieldRun(field.run || null);
         }
       } catch {
         // Silent background polling.
@@ -857,6 +863,27 @@ export default function App() {
     } finally {
       setGameScanning(false);
     }
+  }
+
+  async function startGameFieldRun() {
+    if (!window.hoax?.game || !fieldIsp.trim()) {
+      notify("Enter the real ISP name before starting field validation.");
+      return;
+    }
+    const response = await window.hoax.game.fieldStart({
+      game: fieldGame, ispName: fieldIsp, accessType: fieldAccess,
+    });
+    if (!response.ok) { notify(response.error.message); return; }
+    setFieldRun(response.run || null);
+    notify("Field recording started. Keep the match and VPN connected for at least 30 minutes.");
+  }
+
+  async function finishGameFieldRun() {
+    const response = await window.hoax?.game.fieldFinish();
+    if (!response || !response.ok) { notify(response && !response.ok ? response.error.message : "Field recording is unavailable."); return; }
+    setFieldRun(null);
+    const passed = response.report?.evaluation?.pass === true;
+    notify(`${passed ? "Field run passed" : "Field run did not pass"}. Report: ${response.reportPath || "saved locally"}`);
   }
 
   async function runNetworkTest() {
@@ -1631,6 +1658,25 @@ export default function App() {
             <div className="nativeHint">
               No IP entry is required. HoaxConnect detects
               the game process and its active network server.
+            </div>
+
+            <div className="fieldValidationBox">
+              <span className="eyebrow">OPTION 5 · FIELD EVIDENCE</span>
+              <h3>{fieldRun ? "Recording real match" : "30-minute peak-hour run"}</h3>
+              {fieldRun ? (
+                <>
+                  <p>{fieldRun.game.toUpperCase()} · {fieldRun.isp.name} · {fieldRun.samples.length} samples</p>
+                  <button className="secondaryButton" onClick={finishGameFieldRun}>FINISH & VALIDATE</button>
+                </>
+              ) : (
+                <>
+                  <label className="field"><span>GAME</span><select value={fieldGame} onChange={(event) => setFieldGame(event.target.value as "pubg" | "warzone")}><option value="pubg">PUBG</option><option value="warzone">Warzone</option></select></label>
+                  <label className="field"><span>REAL ISP NAME</span><input value={fieldIsp} onChange={(event) => setFieldIsp(event.target.value)} placeholder="Example: Shatel" maxLength={80} /></label>
+                  <label className="field"><span>ACCESS</span><select value={fieldAccess} onChange={(event) => setFieldAccess(event.target.value)}><option>FTTH</option><option>ADSL/VDSL</option><option>4G/5G</option><option>TD-LTE</option></select></label>
+                  <button className="secondaryButton" onClick={startGameFieldRun}>START FIELD RECORDING</button>
+                </>
+              )}
+              <small>Run between 18:00–24:00 Iran time. The campaign passes only after PUBG and Warzone each pass on two different ISPs.</small>
             </div>
           </article>
 

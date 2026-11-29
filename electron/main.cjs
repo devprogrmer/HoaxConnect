@@ -19,6 +19,7 @@ const { createVpnConnection } = require("./vpn-connection.cjs");
 const { createVpnServiceClient } = require("./vpn-service-client.cjs");
 const { createVpnIpcHandlers } = require("./vpn-ipc.cjs");
 const { createDesktopLifecycle } = require("./desktop-lifecycle.cjs");
+const { createGameFieldRecorder } = require("./game-field-validation.cjs");
 
 const {
   pingHost,
@@ -64,6 +65,7 @@ let mainWindow = null;
 let desktopLifecycle = null;
 let authRuntime = null;
 let finalizingQuit = false;
+let gameFieldRecorder = null;
 
 const hasSingleInstanceLock =
   app.requestSingleInstanceLock();
@@ -404,10 +406,12 @@ function registerIPC() {
         !scan.detected ||
         !scan.server
       ) {
-        return {
+        const result = {
           ...scan,
           measurement: null,
         };
+        try { gameFieldRecorder?.sample(result, authRuntime?.vpnConnection.getState()); } catch {}
+        return result;
       }
 
       let ping = null;
@@ -460,7 +464,7 @@ function registerIPC() {
           tcp.latencyMs;
       }
 
-      return {
+      const result = {
         ...scan,
 
         measurement: {
@@ -484,8 +488,31 @@ function registerIPC() {
             ),
         },
       };
+      try { gameFieldRecorder?.sample(result, authRuntime?.vpnConnection.getState()); } catch {}
+      return result;
     }
   );
+
+  ipcMain.handle("game:field-start", async (_event, input) => {
+    try {
+      const vpn = authRuntime?.vpnConnection.getState();
+      if (vpn?.status !== "connected" || !Array.isArray(vpn.paths) || vpn.paths.length < 2)
+        throw new Error("Connect HoaxConnect with at least two active paths before field validation.");
+      const scan = await scanActiveGame();
+      if (!scan.detected || scan.game?.id !== String(input?.game || "").toLowerCase() || !scan.server)
+        throw new Error("Start the selected game and join an active match before field validation.");
+      const observedPublicIp = await getPublicIP();
+      const run = gameFieldRecorder.start({ ...input, observedPublicIp });
+      gameFieldRecorder.sample({ ...scan, measurement: null }, vpn);
+      return { ok: true, run: gameFieldRecorder.status() || run };
+    }
+    catch (error) { return { ok: false, error: { code: "FIELD_START_FAILED", message: error?.message || "Field validation could not start." } }; }
+  });
+  ipcMain.handle("game:field-status", async () => ({ ok: true, run: gameFieldRecorder.status() }));
+  ipcMain.handle("game:field-finish", async () => {
+    try { return { ok: true, ...gameFieldRecorder.finish() }; }
+    catch (error) { return { ok: false, error: { code: "FIELD_FINISH_FAILED", message: error?.message || "Field validation could not finish." } }; }
+  });
 }
 
 function registerAuthIPC() {
@@ -743,6 +770,7 @@ app.whenReady().then(() => {
     );
 
   registerIPC();
+  gameFieldRecorder = createGameFieldRecorder({ root: app.getPath("userData") });
   authRuntime = registerAuthIPC();
 
   desktopLifecycle = createDesktopLifecycle({
