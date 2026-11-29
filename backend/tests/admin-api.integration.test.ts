@@ -599,7 +599,8 @@ test(
         region: "Test",
         hostname,
         public_endpoint: `${hostname}:51820`,
-        public_key: randomBytes(32).toString("base64"),
+        tunnel_cidr: "10.251.199.0/24",
+        listen_port: 51991,
         capacity_peers: 10,
         reason: "isolated admin integration test",
       },
@@ -610,6 +611,19 @@ test(
     nodeIds.push(node.id);
     assert.equal(node.status, "offline");
     assert.equal(node.enabled, false);
+
+    const enrollment = await app.inject({
+      method: "POST", url: `/api/v1/admin/nodes/${node.id}/enrollment-token`,
+      headers: requestHeaders({ cookie: superadmin.cookie, "x-csrf-token": superadmin.csrf }),
+      payload: { ttl_minutes: 15, reason: "enroll isolated test agent" },
+    });
+    assert.equal(enrollment.statusCode, 200, enrollment.body);
+    const token = enrollment.json().data.token as string;
+    assert.match(token, /^[A-Za-z0-9_-]{32,128}$/);
+    const stored = await pool.query<{ token_hash: string }>(
+      "SELECT token_hash FROM vpn_node_enrollment_tokens WHERE vpn_node_id=$1", [node.id]);
+    assert.equal(stored.rowCount, 1);
+    assert.notEqual(stored.rows[0]?.token_hash, token);
 
     const cannotClaimOnline = await app.inject({
       method: "PATCH",

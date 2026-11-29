@@ -857,6 +857,8 @@ type NodeRecord = {
   city?: string | null;
   hostname: string;
   public_endpoint: string;
+  tunnel_cidr: string;
+  listen_port: number;
   status: string;
   capacity_peers: number;
   current_peers: number;
@@ -883,7 +885,8 @@ function NodeDialog({
     city: node?.city || "",
     hostname: node?.hostname || "",
     public_endpoint: node?.public_endpoint || "",
-    public_key: "",
+    tunnel_cidr: node?.tunnel_cidr || "",
+    listen_port: String(node?.listen_port || 51820),
     capacity_peers: String(node?.capacity_peers ?? 100),
     enabled: node?.enabled ?? false,
     status: node?.status || "offline",
@@ -902,14 +905,16 @@ function NodeDialog({
         city: form.city || null,
         hostname: form.hostname,
         public_endpoint: form.public_endpoint,
+        tunnel_cidr: form.tunnel_cidr,
+        listen_port: Number(form.listen_port),
         capacity_peers: Number(form.capacity_peers),
         reason: form.reason,
       };
-      onSave(node ? { ...common, enabled: form.enabled, status: form.status } : { ...common, public_key: form.public_key });
+      onSave(node ? { ...common, enabled: form.enabled, status: form.status } : common);
     }}>
       <div className="modal-head"><div><span className="eyebrow">INFRASTRUCTURE</span><h2>{node ? "Edit node inventory" : "Register VPN node"}</h2></div><button className="icon-button" type="button" title="Close" onClick={onClose}><X size={17} /></button></div>
       {!node && <div className="notice notice-warning">Registration only creates an offline inventory record. It does not install or connect a VPN agent.</div>}
-      <div className="form-grid"><label className="field"><span>Display name</span><input value={form.name} onChange={(e) => set("name", e.target.value)} minLength={2} maxLength={120} required /></label><label className="field"><span>Country code</span><input value={form.country_code} onChange={(e) => set("country_code", e.target.value.toUpperCase())} pattern="[A-Za-z]{2}" maxLength={2} required /></label><label className="field"><span>Region</span><input value={form.region} onChange={(e) => set("region", e.target.value)} minLength={2} maxLength={120} required /></label><label className="field"><span>City</span><input value={form.city} onChange={(e) => set("city", e.target.value)} maxLength={120} /></label><label className="field"><span>Hostname</span><input value={form.hostname} onChange={(e) => set("hostname", e.target.value)} minLength={3} maxLength={255} required /></label><label className="field"><span>Public endpoint</span><input value={form.public_endpoint} onChange={(e) => set("public_endpoint", e.target.value)} minLength={3} maxLength={255} required /></label><label className="field"><span>Peer capacity</span><input type="number" min="0" max="1000000" value={form.capacity_peers} onChange={(e) => set("capacity_peers", e.target.value)} required /></label>{node ? <><label className="field"><span>Inventory state</span><select value={form.status} onChange={(e) => { set("status", e.target.value); if (e.target.value === "disabled") set("enabled", false); }}><option value="offline">Offline</option><option value="maintenance">Maintenance</option><option value="disabled">Disabled</option></select></label><label className="toggle-field"><span><strong>Enabled for assignment</strong><small>Agent health remains independent.</small></span><input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} /></label></> : <label className="field field-span"><span>WireGuard public key</span><input value={form.public_key} onChange={(e) => set("public_key", e.target.value)} minLength={44} maxLength={44} required /></label>}</div>
+      <div className="form-grid"><label className="field"><span>Display name</span><input value={form.name} onChange={(e) => set("name", e.target.value)} minLength={2} maxLength={120} required /></label><label className="field"><span>Country code</span><input value={form.country_code} onChange={(e) => set("country_code", e.target.value.toUpperCase())} pattern="[A-Za-z]{2}" maxLength={2} required /></label><label className="field"><span>Region</span><input value={form.region} onChange={(e) => set("region", e.target.value)} minLength={2} maxLength={120} required /></label><label className="field"><span>City</span><input value={form.city} onChange={(e) => set("city", e.target.value)} maxLength={120} /></label><label className="field"><span>Hostname</span><input value={form.hostname} onChange={(e) => set("hostname", e.target.value)} minLength={3} maxLength={255} required /></label><label className="field"><span>Public endpoint</span><input value={form.public_endpoint} onChange={(e) => set("public_endpoint", e.target.value)} minLength={3} maxLength={255} placeholder="203.0.113.10:51820" required /></label><label className="field"><span>Client tunnel CIDR</span><input value={form.tunnel_cidr} onChange={(e) => set("tunnel_cidr", e.target.value)} placeholder="10.88.1.0/24" required /></label><label className="field"><span>WireGuard listen port</span><input type="number" min="1" max="65535" value={form.listen_port} onChange={(e) => set("listen_port", e.target.value)} required /></label><label className="field"><span>Peer capacity</span><input type="number" min="1" max="100000" value={form.capacity_peers} onChange={(e) => set("capacity_peers", e.target.value)} required /></label>{node && <><label className="field"><span>Inventory state</span><select value={form.status} onChange={(e) => { set("status", e.target.value); if (e.target.value === "disabled") set("enabled", false); }}><option value="offline">Offline</option><option value="maintenance">Maintenance</option><option value="disabled">Disabled</option></select></label><label className="toggle-field"><span><strong>Enabled for assignment</strong><small>Agent health remains independent.</small></span><input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} /></label></>}</div>
       <label className="field"><span>Reason (required)</span><textarea value={form.reason} onChange={(e) => set("reason", e.target.value)} minLength={8} maxLength={500} required rows={2} /></label>
       <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Save node"}</button></div>
     </form></div>
@@ -920,7 +925,18 @@ function NodesPage({ refresh, admin, onAction, onRefresh }: { refresh: number; a
   const result = useResource<{ items: NodeRecord[]; online_status_source: string }>("/nodes", refresh);
   const [editing, setEditing] = useState<NodeRecord | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [enrollment, setEnrollment] = useState<{ node: NodeRecord; token: string; expires_at: string } | null>(null);
   const canWrite = admin.role === "admin" || admin.role === "superadmin";
+  async function createEnrollment(node: NodeRecord) {
+    const reason = window.prompt("Reason for creating this one-time enrollment token (at least 8 characters):");
+    if (!reason) return;
+    setBusy(true);
+    try {
+      const value = await adminApi<{ token: string; expires_at: string }>(`/nodes/${node.id}/enrollment-token`, { method: "POST", body: jsonBody({ ttl_minutes: 15, reason }) });
+      setEnrollment({ node, ...value });
+    } catch (error) { onAction({ title: "Enrollment token was not created", description: error instanceof Error ? error.message : "Request failed.", endpoint: "", payload: {}, readOnly: true }); }
+    finally { setBusy(false); }
+  }
   async function save(value: Record<string, unknown>) {
     setBusy(true);
     try {
@@ -934,7 +950,8 @@ function NodesPage({ refresh, admin, onAction, onRefresh }: { refresh: number; a
   return <>
     <PageHeading eyebrow="NETWORK / INVENTORY" title="VPN nodes" description="Inventory and agent-reported status. The agent is not deployed by this panel." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Register node</button> : undefined} />
     <div className="notice notice-warning"><Network size={16} /> Online status requires a recent authenticated agent heartbeat; it does not prove that traffic can reach the Turkey gateway.</div>
-    <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.items.length ? <DataTable headers={["Node", "Location", "Endpoint", "State", "Peers", "Traffic", "Last report", ""]}>{result.data.items.map((node) => <tr key={node.id}><td><strong>{node.name}</strong><small>{node.hostname}</small></td><td>{node.country_code} · {node.region}{node.city ? ` · ${node.city}` : ""}</td><td><code>{node.public_endpoint}</code></td><td><StatusBadge value={node.status} /><small>{node.enabled ? "Assignment enabled" : "Assignment disabled"}</small></td><td>{node.current_peers} / {node.capacity_peers}</td><td>{formatBytes(node.reported_traffic_bytes)}</td><td>{formatDate(node.last_seen_at)}</td><td>{canWrite && <button className="text-button" onClick={() => setEditing(node)}>Edit</button>}</td></tr>)}</DataTable> : <EmptyState title="No VPN nodes" detail="Registering a node does not deploy an agent or make it available for connection." />}</section>
+    <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.items.length ? <DataTable headers={["Node", "Location", "Endpoint", "Tunnel", "State", "Peers", "Last report", ""]}>{result.data.items.map((node) => <tr key={node.id}><td><strong>{node.name}</strong><small>{node.hostname}</small></td><td>{node.country_code} · {node.region}{node.city ? ` · ${node.city}` : ""}</td><td><code>{node.public_endpoint}</code></td><td><code>{node.tunnel_cidr}</code><small>UDP {node.listen_port}</small></td><td><StatusBadge value={node.status} /><small>{node.enabled ? "Assignment enabled" : "Assignment disabled"}</small></td><td>{node.current_peers} / {node.capacity_peers}</td><td>{formatDate(node.last_seen_at)}</td><td>{canWrite && <><button className="text-button" onClick={() => setEditing(node)}>Edit</button><button className="text-button" disabled={busy} onClick={() => void createEnrollment(node)}>Enroll agent</button></>}</td></tr>)}</DataTable> : <EmptyState title="No VPN nodes" detail="Registering a node does not deploy an agent or make it available for connection." />}</section>
+    {enrollment && <section className="section-panel"><h2>One-time agent enrollment</h2><p>Copy these values now. The token expires {formatDate(enrollment.expires_at)} and is never shown again.</p><p><strong>Node ID</strong><br /><code>{enrollment.node.id}</code></p><p><strong>Enrollment token</strong><br /><code>{enrollment.token}</code></p><button className="secondary-button" onClick={() => void navigator.clipboard.writeText(`HOAXCONNECT_VPN_NODE_ID=${enrollment.node.id}\nHOAXCONNECT_ENROLLMENT_TOKEN=${enrollment.token}`)}>Copy environment values</button>{" "}<button className="text-button" onClick={() => setEnrollment(null)}>Hide token</button></section>}
     {editing !== undefined && <NodeDialog node={editing} busy={busy} onClose={() => setEditing(undefined)} onSave={save} />}
   </>;
 }
