@@ -2,8 +2,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const MAX_BYTES = 5 * 1024 * 1024;
-const MAX_ENTRIES = 5000;
+const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_ENTRIES = 20000;
 const SLUG = /^[a-z0-9][a-z0-9-]{1,63}$/;
 const EXE = /^[^\\/:*?"<>|]{1,120}\.exe$/i;
 

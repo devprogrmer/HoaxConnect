@@ -4,6 +4,21 @@
   gap: 16px;
 }
 
+.splitCatalogFilters, .splitCatalogPagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0;
+}
+.splitCatalogFilters select, .splitCatalogPagination button {
+  border: 1px solid #27313b;
+  border-radius: 8px;
+  background: #0a1017;
+  color: #d9e9e2;
+  padding: 9px 12px;
+}
+
 .splitHero {
   display: flex;
   align-items: center;

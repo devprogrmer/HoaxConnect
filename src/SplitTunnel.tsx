@@ -16,6 +16,10 @@ import "./SplitTunnel.css";
 import { appCatalog, gameArtwork, gameCatalog } from "./game-catalog";
 import { useI18n } from "./i18n";
 
+type DisplayGame = { name: string; executables: readonly string[]; artwork_url?: string | null;
+  steamId?: number; slug?: string; genre?: string; launchers?: string[]; regions?: string[];
+  popularity?: number };
+
 const DEFAULT_STATE:
   HoaxSplitTunnelState = {
     mode: "selected-only",
@@ -34,6 +38,10 @@ export default function SplitTunnel({ connection, onConnect }: {
   ] = useState<
     HoaxInstalledApp[]
   >([]);
+  const [remoteGames, setRemoteGames] = useState<DisplayGame[] | null>(null);
+  const [genre, setGenre] = useState("all");
+  const [launcher, setLauncher] = useState("all");
+  const [catalogPage, setCatalogPage] = useState(0);
 
   const [
     state,
@@ -94,6 +102,21 @@ export default function SplitTunnel({ connection, onConnect }: {
 
       setApps(installed);
       setState(stored);
+      if (window.hoax?.catalog) {
+        const result = await window.hoax.catalog.games();
+        if (result.ok && result.manifest) {
+          setRemoteGames(result.manifest.entries.filter((entry) => entry.kind === "game")
+            .map((entry) => ({
+              name: String(entry.name_en || ""), slug: String(entry.slug || ""),
+              executables: Array.isArray(entry.executables) ? entry.executables.map(String) : [],
+              artwork_url: typeof entry.artwork_url === "string" ? entry.artwork_url : null,
+              genre: typeof entry.genre === "string" ? entry.genre : "other",
+              launchers: Array.isArray(entry.launchers) ? entry.launchers.map(String) : [],
+              regions: Array.isArray(entry.regions) ? entry.regions.map(String) : [],
+              popularity: Number(entry.popularity || 0),
+            })));
+        }
+      }
     } catch (error) {
       setError(
         error instanceof Error
@@ -148,16 +171,20 @@ export default function SplitTunnel({ connection, onConnect }: {
     }, [apps, search]);
 
   const catalogSections = [
-    { title: t("games.gameCatalog"), entries: gameCatalog },
+    { title: t("games.gameCatalog"), entries: remoteGames ?? gameCatalog },
     { title: t("games.appCatalog"), entries: appCatalog },
   ].map(({ title, entries }) => ({
     title,
-    entries: entries.filter(({ name, executables }) => {
+    entries: (entries as readonly DisplayGame[]).filter(({ name, executables, genre: gameGenre, launchers }) => {
       const query = search.trim().toLowerCase();
-      return name.toLowerCase().includes(query) ||
-        executables.some((executable) => executable.includes(query));
+      return (genre === "all" || !gameGenre || gameGenre === genre) &&
+        (launcher === "all" || !launchers || launchers.includes(launcher)) &&
+        (name.toLowerCase().includes(query) ||
+        executables.some((executable) => executable.toLowerCase().includes(query)));
     }),
   }));
+  const genres = [...new Set((remoteGames ?? []).map((game) => game.genre).filter(Boolean))];
+  const launchers = [...new Set((remoteGames ?? []).flatMap((game) => game.launchers ?? []))];
 
   function toggleApp(
     app: HoaxInstalledApp
@@ -380,28 +407,38 @@ export default function SplitTunnel({ connection, onConnect }: {
           <input
             value={search}
             onChange={(event) =>
-              setSearch(
-                event.target.value
-              )
+              { setSearch(event.target.value); setCatalogPage(0); }
             }
             placeholder={t("games.search")}
           />
         </div>
 
+        {remoteGames && <div className="splitCatalogFilters">
+          <select aria-label="Game category" value={genre} onChange={(event) => { setGenre(event.target.value); setCatalogPage(0); }}>
+            <option value="all">All categories</option>
+            {genres.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+          <select aria-label="Game launcher" value={launcher} onChange={(event) => { setLauncher(event.target.value); setCatalogPage(0); }}>
+            <option value="all">All launchers</option>
+            {launchers.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+          <span>{remoteGames.length} games</span>
+        </div>}
+
         {catalogSections.map(({ title, entries }) => entries.length > 0 && (
           <section key={title} className="splitCatalog" aria-label={title}>
             <h3>{title}</h3>
             <div className="splitAppList">
-              {entries.map((game) => {
+              {(title === t("games.gameCatalog") ? entries.slice(catalogPage * 60, (catalogPage + 1) * 60) : entries).map((game) => {
                 const installed = apps.filter((app) =>
                   game.executables.some((exe) => exe === app.exeName.toLowerCase())
                 );
                 const match = installed.length === 1 ? installed[0] : undefined;
                 const selected = match ? selectedIDs.has(match.id) : false;
-                const artwork = game.steamId ? gameArtwork(game.steamId) : match?.icon;
+                const artwork = game.artwork_url || (game.steamId ? gameArtwork(game.steamId) : match?.icon);
                 return (
                   <button
-                    key={game.name}
+                    key={game.slug || game.name}
                     type="button"
                     className={`splitApp splitCatalogGame${selected ? " splitAppSelected" : ""}`}
                     aria-pressed={selected}
@@ -422,6 +459,11 @@ export default function SplitTunnel({ connection, onConnect }: {
                 );
               })}
             </div>
+            {title === t("games.gameCatalog") && entries.length > 60 && <div className="splitCatalogPagination">
+              <button disabled={catalogPage === 0} onClick={() => setCatalogPage((page) => page - 1)}>Previous</button>
+              <span>{catalogPage + 1} / {Math.ceil(entries.length / 60)}</span>
+              <button disabled={(catalogPage + 1) * 60 >= entries.length} onClick={() => setCatalogPage((page) => page + 1)}>Next</button>
+            </div>}
           </section>
         ))}
 

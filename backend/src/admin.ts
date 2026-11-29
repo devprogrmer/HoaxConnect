@@ -60,7 +60,8 @@ async function listCatalogEntries() {
     pool.query("SELECT version::text, generated_at FROM game_catalog_state WHERE singleton=true"),
     pool.query(`SELECT slug,kind,name_en,name_fa,platforms,launcher_ids,executables,regions,
       tcp_ports,udp_ports,ARRAY(SELECT value::text FROM unnest(destination_cidrs) value) destination_cidrs,
-      route_profile,artwork_url,enabled,updated_at FROM game_catalog_entries ORDER BY kind,name_en`),
+      route_profile,genre,publisher,launchers,editions,popularity,artwork_url,enabled,updated_at
+      FROM game_catalog_entries ORDER BY popularity DESC,kind,name_en`),
   ]);
   return { data: { ...state.rows[0], entries: entries.rows } };
 }
@@ -73,20 +74,55 @@ async function saveCatalogEntry(request: FastifyRequest, admin: AdminContext) {
     async (client) => {
       const result = await client.query(`INSERT INTO game_catalog_entries
         (slug,kind,name_en,name_fa,platforms,launcher_ids,executables,regions,tcp_ports,udp_ports,
-         destination_cidrs,route_profile,artwork_url,enabled)
-        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::cidr[],$12,$13,$14)
+         destination_cidrs,route_profile,artwork_url,enabled,genre,publisher,launchers,editions,popularity)
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::cidr[],$12,$13,$14,$15,$16,$17,$18,$19)
         ON CONFLICT (slug) DO UPDATE SET kind=EXCLUDED.kind,name_en=EXCLUDED.name_en,
           name_fa=EXCLUDED.name_fa,platforms=EXCLUDED.platforms,launcher_ids=EXCLUDED.launcher_ids,
           executables=EXCLUDED.executables,regions=EXCLUDED.regions,tcp_ports=EXCLUDED.tcp_ports,
           udp_ports=EXCLUDED.udp_ports,destination_cidrs=EXCLUDED.destination_cidrs,
           route_profile=EXCLUDED.route_profile,artwork_url=EXCLUDED.artwork_url,
-          enabled=EXCLUDED.enabled,updated_at=now() RETURNING *`,
+          enabled=EXCLUDED.enabled,genre=EXCLUDED.genre,publisher=EXCLUDED.publisher,
+          launchers=EXCLUDED.launchers,editions=EXCLUDED.editions,popularity=EXCLUDED.popularity,
+          updated_at=now() RETURNING *`,
         [slug,entry.kind,entry.name_en,entry.name_fa,entry.platforms,JSON.stringify(entry.launcher_ids),
           entry.executables.map(v=>v.toLowerCase()),entry.regions,entry.tcp_ports,entry.udp_ports,
-          entry.destination_cidrs,entry.route_profile,entry.artwork_url,entry.enabled]);
+          entry.destination_cidrs,entry.route_profile,entry.artwork_url,entry.enabled,
+          entry.genre,entry.publisher,entry.launchers,entry.editions,entry.popularity]);
       await client.query("UPDATE game_catalog_state SET version=version+1, generated_at=now() WHERE singleton=true");
       return result.rows[0];
     }, { slug, route_profile: entry.route_profile, enabled: entry.enabled });
+  return { data };
+}
+
+async function importCatalogEntries(request: FastifyRequest, admin: AdminContext) {
+  const input = z.object({ reason: reasonSchema,
+    entries: z.array(catalogEntrySchema).min(1).max(500),
+  }).strict().parse(request.body);
+  const slugs = input.entries.map((entry) => entry.slug);
+  if (new Set(slugs).size !== slugs.length) throw apiError(400, "CATALOG_DUPLICATE_SLUG", "Duplicate game slugs in import.");
+  const data = await auditedMutation(request, admin, "catalog.entries.import", "game_catalog", "batch",
+    input.reason, async (client) => {
+      for (const entry of input.entries) {
+        await client.query(`INSERT INTO game_catalog_entries
+          (slug,kind,name_en,name_fa,platforms,launcher_ids,executables,regions,tcp_ports,udp_ports,
+           destination_cidrs,route_profile,artwork_url,enabled,genre,publisher,launchers,editions,popularity)
+          VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::cidr[],$12,$13,$14,$15,$16,$17,$18,$19)
+          ON CONFLICT (slug) DO UPDATE SET kind=EXCLUDED.kind,name_en=EXCLUDED.name_en,
+            name_fa=EXCLUDED.name_fa,platforms=EXCLUDED.platforms,launcher_ids=EXCLUDED.launcher_ids,
+            executables=EXCLUDED.executables,regions=EXCLUDED.regions,tcp_ports=EXCLUDED.tcp_ports,
+            udp_ports=EXCLUDED.udp_ports,destination_cidrs=EXCLUDED.destination_cidrs,
+            route_profile=EXCLUDED.route_profile,artwork_url=EXCLUDED.artwork_url,
+            enabled=EXCLUDED.enabled,genre=EXCLUDED.genre,publisher=EXCLUDED.publisher,
+            launchers=EXCLUDED.launchers,editions=EXCLUDED.editions,popularity=EXCLUDED.popularity,
+            updated_at=now()`,
+          [entry.slug,entry.kind,entry.name_en,entry.name_fa,entry.platforms,JSON.stringify(entry.launcher_ids),
+            entry.executables.map(v => v.toLowerCase()),entry.regions,entry.tcp_ports,entry.udp_ports,
+            entry.destination_cidrs,entry.route_profile,entry.artwork_url,entry.enabled,
+            entry.genre,entry.publisher,entry.launchers,entry.editions,entry.popularity]);
+      }
+      await client.query("UPDATE game_catalog_state SET version=version+1, generated_at=now() WHERE singleton=true");
+      return { imported: input.entries.length };
+    }, { count: input.entries.length });
   return { data };
 }
 
@@ -3006,4 +3042,7 @@ export async function registerAdminRoutes(
     adminHandler("catalog.write", async (request, _reply, admin) =>
       saveCatalogEntry(request, admin), true),
   );
+  app.post("/api/v1/admin/catalog/games/import",
+    adminHandler("catalog.write", async (request, _reply, admin) =>
+      importCatalogEntries(request, admin), true));
 }

@@ -716,6 +716,7 @@ type CatalogEntry = {
   platforms: string[]; launcher_ids: Record<string, string>; executables: string[];
   regions: string[]; tcp_ports: number[]; udp_ports: number[]; destination_cidrs: string[];
   route_profile: "competitive" | "resilient" | "balanced"; artwork_url: string | null;
+  genre?: string; publisher?: string | null; launchers?: string[]; editions?: string[]; popularity?: number;
   enabled: boolean; updated_at?: string;
 };
 type CatalogResponse = { version: string; generated_at: string; entries: CatalogEntry[] };
@@ -730,12 +731,16 @@ function CatalogDialog({ entry, busy, onClose, onSave }: { entry: CatalogEntry |
     platforms: csv(entry?.platforms || ["windows"]), executables: csv(entry?.executables || []), regions: csv(entry?.regions || []),
     tcp_ports: csv(entry?.tcp_ports || []), udp_ports: csv(entry?.udp_ports || []), destination_cidrs: csv(entry?.destination_cidrs || []),
     route_profile: entry?.route_profile || "competitive", artwork_url: entry?.artwork_url || "", enabled: entry?.enabled ?? true, reason: "",
+    genre: entry?.genre || "other", publisher: entry?.publisher || "", launchers: csv(entry?.launchers || []),
+    editions: csv(entry?.editions || []), popularity: entry?.popularity || 0,
   });
   function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) { setForm((previous) => ({ ...previous, [key]: value })); }
   return <div className="modal-backdrop"><form className="modal modal-wide" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); onSave(form.slug, {
     kind: form.kind, name_en: form.name_en, name_fa: form.name_fa.trim() || null, platforms: strings(form.platforms), launcher_ids: entry?.launcher_ids || {},
     executables: strings(form.executables), regions: strings(form.regions), tcp_ports: ports(form.tcp_ports), udp_ports: ports(form.udp_ports),
     destination_cidrs: strings(form.destination_cidrs), route_profile: form.route_profile, artwork_url: form.artwork_url.trim() || null, enabled: form.enabled, reason: form.reason,
+    genre: form.genre, publisher: form.publisher.trim() || null, launchers: strings(form.launchers),
+    editions: strings(form.editions), popularity: form.popularity,
   }); }}>
     <div className="modal-head"><div><span className="eyebrow">ROUTING CATALOG</span><h2>{entry ? "Edit game profile" : "Add game profile"}</h2></div><button className="icon-button" type="button" title="Close" onClick={onClose}><X size={17} /></button></div>
     <div className="form-grid">
@@ -744,6 +749,11 @@ function CatalogDialog({ entry, busy, onClose, onSave }: { entry: CatalogEntry |
       <label className="field"><span>English name</span><input value={form.name_en} onChange={(e) => set("name_en", e.target.value)} maxLength={120} required /></label>
       <label className="field"><span>Persian name</span><input value={form.name_fa} onChange={(e) => set("name_fa", e.target.value)} maxLength={120} /></label>
       <label className="field"><span>Route profile</span><select value={form.route_profile} onChange={(e) => set("route_profile", e.target.value as "competitive")}><option value="competitive">Competitive</option><option value="resilient">Resilient</option><option value="balanced">Balanced</option></select></label>
+      <label className="field"><span>Category</span><input value={form.genre} onChange={(e) => set("genre", e.target.value)} required maxLength={60} /></label>
+      <label className="field"><span>Publisher</span><input value={form.publisher} onChange={(e) => set("publisher", e.target.value)} maxLength={120} /></label>
+      <label className="field"><span>Launchers</span><input value={form.launchers} onChange={(e) => set("launchers", e.target.value)} placeholder="steam, battlenet, riot" /></label>
+      <label className="field"><span>Editions</span><input value={form.editions} onChange={(e) => set("editions", e.target.value)} placeholder="retail, classic" /></label>
+      <label className="field"><span>Popularity</span><input type="number" min={0} max={1000000} value={form.popularity} onChange={(e) => set("popularity", Number(e.target.value))} /></label>
       <label className="field"><span>Platforms · comma separated</span><input value={form.platforms} onChange={(e) => set("platforms", e.target.value)} required /></label>
       <label className="field field-span"><span>Executables · comma separated</span><input value={form.executables} onChange={(e) => set("executables", e.target.value)} placeholder="game.exe, launcher.exe" required /></label>
       <label className="field"><span>Regions</span><input value={form.regions} onChange={(e) => set("regions", e.target.value)} placeholder="eu, me, asia" /></label>
@@ -762,6 +772,8 @@ function CatalogPage({ refresh, admin, onAction, onRefresh }: { refresh: number;
   const result = useResource<CatalogResponse>("/catalog/games", refresh);
   const [editing, setEditing] = useState<CatalogEntry | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importReason, setImportReason] = useState("");
   const canWrite = admin.role === "admin" || admin.role === "superadmin";
   async function save(slug: string, value: Record<string, unknown>) {
     setBusy(true);
@@ -769,9 +781,26 @@ function CatalogPage({ refresh, admin, onAction, onRefresh }: { refresh: number;
     catch (error) { onAction({ title: "Catalog profile was not saved", description: error instanceof Error ? error.message : "Request failed.", endpoint: "", payload: {}, readOnly: true }); }
     finally { setBusy(false); }
   }
+  async function importGames() {
+    setBusy(true);
+    try {
+      const entries = JSON.parse(importText);
+      if (!Array.isArray(entries)) throw new Error("Import must be a JSON array of game profiles.");
+      await adminApi("/catalog/games/import", { method: "POST", body: jsonBody({ entries, reason: importReason }) });
+      setImportText(""); setImportReason(""); onRefresh(`${entries.length} profiles imported.`);
+    } catch (error) {
+      onAction({ title: "Catalog import failed", description: error instanceof Error ? error.message : "Request failed.", endpoint: "", payload: {}, readOnly: true });
+    } finally { setBusy(false); }
+  }
   return <>
     <PageHeading eyebrow="PRODUCT / ROUTING" title="Game catalog" description={`Version ${result.data?.version || "—"} · authenticated profiles used by automatic route selection and offline client cache.`} action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Add profile</button> : undefined} />
     <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.entries.length ? <DataTable headers={["Game / app", "Processes", "Regions", "Ports", "Profile", "State", ""]}>{result.data.entries.map((entry) => <tr key={entry.slug}><td><strong>{entry.name_en}</strong><small>{entry.name_fa || entry.slug}</small></td><td>{entry.executables.join(", ")}</td><td>{entry.regions.join(", ") || "Any"}</td><td><small>UDP {csv(entry.udp_ports) || "—"}</small><small>TCP {csv(entry.tcp_ports) || "—"}</small></td><td>{titleCase(entry.route_profile)}</td><td><StatusBadge value={entry.enabled} /></td><td>{canWrite && <button className="text-button" onClick={() => setEditing(entry)}>Edit</button>}</td></tr>)}</DataTable> : <EmptyState title="No routing profiles" detail="Add a game profile to publish the first client manifest." />}</section>
+    {canWrite && <section className="section-panel"><h3>Bulk import game profiles</h3>
+      <p>Paste a JSON array of complete game profiles (up to 500). Existing slugs are updated atomically.</p>
+      <textarea aria-label="Game catalog JSON" rows={6} value={importText} onChange={(e) => setImportText(e.target.value)} placeholder='[{"slug":"example-game","kind":"game",...}]' />
+      <label className="field"><span>Audit reason</span><input value={importReason} onChange={(e) => setImportReason(e.target.value)} minLength={8} maxLength={500} /></label>
+      <button className="primary-button" disabled={busy || importReason.length < 8 || !importText.trim()} onClick={importGames}>Import JSON</button>
+    </section>}
     {editing !== undefined && <CatalogDialog entry={editing} busy={busy} onClose={() => setEditing(undefined)} onSave={save} />}
   </>;
 }
