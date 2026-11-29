@@ -42,6 +42,7 @@ type Admin = {
 type View =
   | "overview"
   | "alerts"
+  | "beta"
   | "traffic"
   | "users"
   | "user-detail"
@@ -77,6 +78,7 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
     items: [
       { id: "overview", label: "Overview", icon: Gauge },
       { id: "alerts", label: "Alerts", icon: Bell, access: "dashboard.read" },
+      { id: "beta", label: "Closed beta", icon: Activity, access: "beta.read" },
       { id: "traffic", label: "Traffic usage", icon: Activity, access: "telemetry.read" },
       { id: "users", label: "Users", icon: Users, access: "users.read" },
       { id: "sessions", label: "Sessions", icon: Monitor, access: "sessions.read" },
@@ -118,12 +120,13 @@ function hasRoleAccess(role: Admin["role"], access?: string): boolean {
       "users.read", "sessions.read", "plans.read", "subscriptions.read",
       "payments.read", "nodes.read", "audit.read", "providers.status.read",
       "telemetry.read",
+      "beta.read", "beta.manage",
     ],
-    support: ["dashboard.read", "users.read", "sessions.read", "subscriptions.read", "payments.read"],
+    support: ["dashboard.read", "users.read", "sessions.read", "subscriptions.read", "payments.read", "beta.read"],
     read_only: [
       "dashboard.read",
       "users.read", "sessions.read", "plans.read", "subscriptions.read",
-      "payments.read", "nodes.read",
+      "payments.read", "nodes.read", "beta.read",
     ],
   };
   return grants[role].includes(access);
@@ -974,6 +977,48 @@ function SessionsPage({ refresh, onSelect }: { refresh: number; onSelect: (id: s
   </>;
 }
 
+type BetaCampaign = {
+  id: string; name: string; status: string; target_users: number;
+  duration_days: number; member_count: number; qualified_members: number;
+  elapsed_days: number; starts_at: string | null; ends_at: string | null;
+  completion_ready: boolean;
+};
+
+function BetaPage({ refresh, admin }: { refresh: number; admin: Admin }) {
+  const result = useResource<{ items: BetaCampaign[] }>("/beta/campaigns", refresh);
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState(10);
+  const [reason, setReason] = useState("");
+  const [cohort, setCohort] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const canManage = admin.role === "superadmin" || admin.role === "admin";
+  async function mutate(path: string, method: string, payload: unknown) {
+    setBusy(true); setMessage("");
+    try { await adminApi(path, { method, body: jsonBody(payload) }); window.location.reload(); }
+    catch (error) { setMessage(error instanceof Error ? error.message : "Request failed."); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <PageHeading eyebrow="RELEASE / VALIDATION" title="Closed beta" description="A campaign completes only after 10–20 real members, seven elapsed days, and at least five reporting days per member." />
+    {canManage && <form className="section-panel" onSubmit={(event) => { event.preventDefault(); void mutate("/beta/campaigns", "POST", { name, target_users: target, duration_days: 7, reason }); }}>
+      <div className="section-title"><div><span className="eyebrow">NEW COHORT</span><h2>Create beta campaign</h2></div></div>
+      <label className="field"><span>Name</span><input value={name} onChange={(event) => setName(event.target.value)} minLength={3} maxLength={120} required /></label>
+      <label className="field"><span>Target users (10–20)</span><input type="number" min={10} max={20} value={target} onChange={(event) => setTarget(Number(event.target.value))} required /></label>
+      <label className="field"><span>Audit reason</span><textarea value={reason} onChange={(event) => setReason(event.target.value)} minLength={8} maxLength={500} required rows={2} /></label>
+      <button className="primary-button" disabled={busy}>Create planned campaign</button>
+    </form>}
+    {message && <ErrorNotice message={message} />}
+    <div className="provider-grid">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : (result.data?.items || []).map((campaign) => <section className="section-panel provider-panel" key={campaign.id}>
+      <div className="provider-head"><div><h2>{campaign.name}</h2><small>{campaign.elapsed_days} / {campaign.duration_days} elapsed days</small></div><StatusBadge value={campaign.status} /></div>
+      <div className="provider-meta"><span><small>Members</small>{campaign.member_count} / {campaign.target_users}</span><span><small>Qualified</small>{campaign.qualified_members} / {campaign.target_users}</span><span><small>Ends</small>{formatDate(campaign.ends_at)}</span></div>
+      {canManage && campaign.status === "planned" && <><label className="field"><span>User UUIDs, one per line</span><textarea value={cohort[campaign.id] || ""} onChange={(event) => setCohort((current) => ({ ...current, [campaign.id]: event.target.value }))} rows={6} /></label><button className="secondary-button" disabled={busy} onClick={() => void mutate(`/beta/campaigns/${campaign.id}/cohort`, "PUT", { user_ids: (cohort[campaign.id] || "").split(/\s+/).filter(Boolean), reason: "approve closed beta cohort" })}>Save cohort</button><button className="primary-button" disabled={busy || campaign.member_count !== campaign.target_users} onClick={() => void mutate(`/beta/campaigns/${campaign.id}/start`, "POST", { confirmation: "START_CLOSED_BETA", reason: "begin controlled seven day beta" })}>Start seven-day beta</button></>}
+      {canManage && campaign.status === "running" && <button className="primary-button" disabled={busy || !campaign.completion_ready} onClick={() => void mutate(`/beta/campaigns/${campaign.id}/complete`, "POST", { confirmation: "COMPLETE_CLOSED_BETA", reason: "all closed beta release gates passed" })}>Complete beta</button>}
+      {campaign.status === "running" && !campaign.completion_ready && <small>Completion remains locked until time and participation gates pass.</small>}
+    </section>)}</div>
+  </>;
+}
+
 function PaymentsPage({ refresh }: { refresh: number }) {
   const [status, setStatus] = useState("");
   const path = useMemo(() => `/payments?page=1&pageSize=50${status ? `&status=${status}` : ""}`, [status]);
@@ -1149,7 +1194,7 @@ function App() {
   if (!admin) return <Login onLogin={setAdmin} />;
   const visibleGroups = navGroups.map((group) => ({ ...group, items: group.items.filter((item) => hasRoleAccess(admin.role, item.access)) })).filter((group) => group.items.length > 0);
   const currentItem = navGroups.flatMap((group) => group.items).find((item) => item.id === view);
-  const titles: Record<View, string> = { overview: "Overview", alerts: "Alerts", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
+  const titles: Record<View, string> = { overview: "Overview", alerts: "Alerts", beta: "Closed beta", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
   function navigate(next: View) { setView(next); setMobileNav(false); }
 
   return <div className={`admin-shell ${mobileNav ? "nav-open" : ""}`}>
@@ -1165,6 +1210,7 @@ function App() {
       <div className="content-area">
         {view === "overview" && <OverviewPage refresh={refresh} onNavigate={navigate} />}
         {view === "alerts" && <AlertsPage refresh={refresh} />}
+        {view === "beta" && <BetaPage refresh={refresh} admin={admin} />}
         {view === "traffic" && <TrafficPage refresh={refresh} />}
         {view === "users" && <UsersPage refresh={refresh} onSelect={(id) => { setSelectedUser(id); navigate("user-detail"); }} />}
         {view === "user-detail" && <UserDetailPage userId={selectedUser} refresh={refresh} admin={admin} onBack={() => navigate("users")} onAction={setAction} />}

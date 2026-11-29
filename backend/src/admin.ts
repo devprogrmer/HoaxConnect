@@ -2371,6 +2371,141 @@ async function emergencyStop(
   return { data };
 }
 
+const betaCampaignSchema = z.object({
+  name: z.string().trim().min(3).max(120),
+  target_users: z.number().int().min(10).max(20),
+  duration_days: z.number().int().min(7).max(30).default(7),
+  reason: reasonSchema,
+}).strict();
+
+const betaCohortSchema = z.object({
+  user_ids: z.array(z.string().uuid()).min(10).max(20)
+    .refine((ids) => new Set(ids).size === ids.length, "Duplicate users are not allowed"),
+  reason: reasonSchema,
+}).strict();
+
+const betaTransitionSchema = z.object({
+  confirmation: z.enum(["START_CLOSED_BETA", "COMPLETE_CLOSED_BETA"]),
+  reason: reasonSchema,
+}).strict();
+
+async function listBetaCampaigns() {
+  const result = await pool.query(
+    `SELECT c.id, c.name, c.status, c.target_users, c.duration_days,
+            c.starts_at, c.ends_at, c.completed_at, c.created_at,
+            count(m.user_id) FILTER (WHERE m.withdrawn_at IS NULL)::int AS member_count,
+            count(m.user_id) FILTER (WHERE m.withdrawn_at IS NULL AND
+              COALESCE(days.reporting_days, 0) >= 5)::int
+              AS qualified_members,
+            CASE WHEN c.starts_at IS NULL THEN 0 ELSE
+              LEAST(c.duration_days, GREATEST(0, floor(extract(epoch FROM
+                (now() - c.starts_at)) / 86400)::int)) END AS elapsed_days
+     FROM beta_campaigns c
+     LEFT JOIN beta_campaign_members m ON m.campaign_id = c.id
+     LEFT JOIN LATERAL (
+       SELECT count(DISTINCT d.checkin_day)::int AS reporting_days
+       FROM beta_daily_checkins d
+       WHERE d.campaign_id = c.id AND d.user_id = m.user_id
+     ) days ON true
+     GROUP BY c.id ORDER BY c.created_at DESC`,
+  );
+  return { data: { items: result.rows.map((row: Record<string, unknown>) => ({
+    ...row,
+    completion_ready: row.status === "running" &&
+      Number(row.member_count) === Number(row.target_users) &&
+      Number(row.qualified_members) === Number(row.target_users) &&
+      Number(row.elapsed_days) >= Number(row.duration_days),
+  })) } };
+}
+
+async function createBetaCampaign(request: FastifyRequest, admin: AdminContext) {
+  const input = betaCampaignSchema.parse(request.body);
+  const data = await auditedMutation(request, admin, "beta.campaign.create",
+    "beta_campaign", null, input.reason, async (client) => {
+      const created = await client.query(
+        `INSERT INTO beta_campaigns (name, target_users, duration_days, created_by_admin_id)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, name, status, target_users, duration_days, created_at`,
+        [input.name, input.target_users, input.duration_days, admin.id],
+      );
+      return created.rows[0];
+    });
+  return { data };
+}
+
+async function setBetaCohort(request: FastifyRequest, admin: AdminContext) {
+  const campaignId = uuidSchema.parse((request.params as { campaignId: string }).campaignId);
+  const input = betaCohortSchema.parse(request.body);
+  const data = await auditedMutation(request, admin, "beta.cohort.set",
+    "beta_campaign", campaignId, input.reason, async (client) => {
+      const campaign = await client.query<{ target_users: number; status: string }>(
+        `SELECT target_users, status FROM beta_campaigns WHERE id = $1 FOR UPDATE`, [campaignId]);
+      if (!campaign.rows[0]) throw notFound("Beta campaign");
+      if (campaign.rows[0].status !== "planned") throw conflict("Only a planned beta cohort can be changed.");
+      if (input.user_ids.length !== campaign.rows[0].target_users) {
+        throw conflict(`The cohort must contain exactly ${campaign.rows[0].target_users} users.`);
+      }
+      const users = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id = ANY($1::uuid[])
+           AND status = 'active' AND deleted_at IS NULL`, [input.user_ids]);
+      if (users.rowCount !== input.user_ids.length) throw conflict("Every beta member must be an active account.");
+      await client.query("DELETE FROM beta_campaign_members WHERE campaign_id = $1", [campaignId]);
+      await client.query(
+        `INSERT INTO beta_campaign_members (campaign_id, user_id)
+         SELECT $1, unnest($2::uuid[])`, [campaignId, input.user_ids]);
+      return { campaign_id: campaignId, member_count: input.user_ids.length };
+    }, { member_count: input.user_ids.length });
+  return { data };
+}
+
+async function transitionBetaCampaign(request: FastifyRequest, admin: AdminContext,
+  action: "start" | "complete") {
+  const campaignId = uuidSchema.parse((request.params as { campaignId: string }).campaignId);
+  const input = betaTransitionSchema.parse(request.body);
+  const expected = action === "start" ? "START_CLOSED_BETA" : "COMPLETE_CLOSED_BETA";
+  if (input.confirmation !== expected) {
+    throw apiError(400, "BETA_CONFIRMATION_REQUIRED", `Type ${expected} to continue.`);
+  }
+  const data = await auditedMutation(request, admin, `beta.campaign.${action}`,
+    "beta_campaign", campaignId, input.reason, async (client) => {
+      const campaign = await client.query<{ status: string; target_users: number;
+        duration_days: number; ends_at: Date | null }>(
+        `SELECT status, target_users, duration_days, ends_at
+         FROM beta_campaigns WHERE id = $1 FOR UPDATE`, [campaignId]);
+      const current = campaign.rows[0];
+      if (!current) throw notFound("Beta campaign");
+      const members = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM beta_campaign_members
+         WHERE campaign_id = $1 AND withdrawn_at IS NULL`, [campaignId]);
+      if (members.rows[0]?.count !== current.target_users) throw conflict("The beta cohort is incomplete.");
+      if (action === "start") {
+        if (current.status !== "planned") throw conflict("Only a planned beta can start.");
+        const started = await client.query(
+          `UPDATE beta_campaigns SET status = 'running', starts_at = now(),
+             ends_at = now() + (duration_days * interval '1 day')
+           WHERE id = $1 RETURNING starts_at, ends_at`, [campaignId]);
+        return { campaign_id: campaignId, status: "running", ...started.rows[0] };
+      }
+      if (current.status !== "running" || !current.ends_at || current.ends_at.getTime() > Date.now()) {
+        throw conflict("The full beta duration has not elapsed.");
+      }
+      const qualified = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM beta_campaign_members m
+         WHERE m.campaign_id = $1 AND m.withdrawn_at IS NULL
+           AND (SELECT count(DISTINCT d.checkin_day) FROM beta_daily_checkins d
+                WHERE d.campaign_id = m.campaign_id AND d.user_id = m.user_id) >= 5`,
+        [campaignId]);
+      if (qualified.rows[0]?.count !== current.target_users) {
+        throw conflict("Every beta member must report on at least five distinct days.");
+      }
+      await client.query(
+        `UPDATE beta_campaigns SET status = 'completed', completed_at = now()
+         WHERE id = $1`, [campaignId]);
+      return { campaign_id: campaignId, status: "completed" };
+    }, { confirmation: expected });
+  return { data };
+}
+
 export async function registerAdminRoutes(
   app: FastifyInstance,
 ): Promise<void> {
@@ -2526,6 +2661,26 @@ export async function registerAdminRoutes(
     "/api/v1/admin/alerts",
     adminHandler("dashboard.read", alerts),
   );
+
+  app.get(
+    "/api/v1/admin/beta/campaigns",
+    adminHandler("beta.read", listBetaCampaigns),
+  );
+  app.post(
+    "/api/v1/admin/beta/campaigns",
+    adminHandler("beta.manage", async (request, _reply, admin) =>
+      createBetaCampaign(request, admin), true),
+  );
+  app.put(
+    "/api/v1/admin/beta/campaigns/:campaignId/cohort",
+    adminHandler("beta.manage", async (request, _reply, admin) =>
+      setBetaCohort(request, admin), true),
+  );
+  for (const action of ["start", "complete"] as const) {
+    app.post(`/api/v1/admin/beta/campaigns/:campaignId/${action}`,
+      adminHandler("beta.manage", async (request, _reply, admin) =>
+        transitionBetaCampaign(request, admin, action), true));
+  }
 
   app.post(
     "/api/v1/admin/operations/emergency-stop",

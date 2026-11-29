@@ -43,6 +43,8 @@ export const ADMIN_PERMISSIONS = [
   "providers.secrets.write",
   "telemetry.read",
   "operations.emergency",
+  "beta.read",
+  "beta.manage",
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
@@ -75,6 +77,8 @@ const grants: Record<AdminRole, ReadonlySet<AdminPermission>> = {
     "audit.read",
     "providers.status.read",
     "telemetry.read",
+    "beta.read",
+    "beta.manage",
   ]),
   support: new Set([
     "dashboard.read",
@@ -87,6 +91,7 @@ const grants: Record<AdminRole, ReadonlySet<AdminPermission>> = {
     "sessions.revoke",
     "subscriptions.read",
     "payments.read",
+    "beta.read",
   ]),
   read_only: new Set([
     "dashboard.read",
@@ -100,6 +105,7 @@ const grants: Record<AdminRole, ReadonlySet<AdminPermission>> = {
     "payments.read",
     "providers.status.read",
     "sms.status.read",
+    "beta.read",
   ]),
 };
 

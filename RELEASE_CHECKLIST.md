@@ -7,5 +7,5 @@
 5. PUBG and Warzone on at least two Iran ISPs at peak hours — AUTOMATED_FIELD_HARNESS_READY. Four passing physical match reports (two games × two independent Iran ISPs) remain the release gate.
 6. Signed installer and verified updater — SIGNING_PIPELINE_READY. A trusted HoaxConnect code-signing certificate and the first successful signed release run remain the release gate.
 7. Operations, admin controls, security review and recovery — IMPLEMENTED_AND_INTEGRATION_TESTED. The first isolated restore drill using a real production backup remains the release gate.
-8. Closed beta with 10–20 users for at least seven days — NOT_STARTED.
+8. Closed beta with 10–20 users for at least seven days — AUTOMATED_COHORT_GATE_READY. A real 10–20-user campaign must run for seven days and satisfy the authenticated participation gate.
 9. Subscription, payment reconciliation and commercial release — NOT_STARTED.

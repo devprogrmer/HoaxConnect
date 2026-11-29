@@ -368,6 +368,80 @@ test(
 );
 
 test(
+  "closed beta requires an exact cohort and cannot complete before seven days",
+  integrationOptions,
+  async () => {
+    const cohortUserIds: string[] = [];
+    let campaignId = "";
+    try {
+      const passwordHash = await (await import("../src/security.js")).hashPassword(password);
+      for (let index = 0; index < 10; index += 1) {
+        const suffix = randomUUID().replaceAll("-", "");
+        const inserted = await pool.query(
+          `INSERT INTO users (email, email_normalized, username, password_hash)
+           VALUES ($1, $1, $2, $3) RETURNING id`,
+          [`beta-${suffix}@example.test`, `beta_${suffix.slice(0, 24)}`, passwordHash],
+        );
+        cohortUserIds.push(inserted.rows[0].id);
+      }
+
+      const operator = await login("admin");
+      const created = await app.inject({
+        method: "POST", url: "/api/v1/admin/beta/campaigns",
+        headers: requestHeaders({ cookie: operator.cookie, "x-csrf-token": operator.csrf }),
+        payload: { name: `Closed beta ${randomUUID()}`, target_users: 10,
+          duration_days: 7, reason: "prepare controlled release cohort" },
+      });
+      assert.equal(created.statusCode, 200, created.body);
+      campaignId = created.json().data.id;
+
+      const short = await app.inject({
+        method: "PUT", url: `/api/v1/admin/beta/campaigns/${campaignId}/cohort`,
+        headers: requestHeaders({ cookie: operator.cookie, "x-csrf-token": operator.csrf }),
+        payload: { user_ids: cohortUserIds.slice(0, 9), reason: "invalid short cohort" },
+      });
+      assert.equal(short.statusCode, 400, short.body);
+
+      const cohort = await app.inject({
+        method: "PUT", url: `/api/v1/admin/beta/campaigns/${campaignId}/cohort`,
+        headers: requestHeaders({ cookie: operator.cookie, "x-csrf-token": operator.csrf }),
+        payload: { user_ids: cohortUserIds, reason: "approved closed beta participants" },
+      });
+      assert.equal(cohort.statusCode, 200, cohort.body);
+      assert.equal(cohort.json().data.member_count, 10);
+
+      const started = await app.inject({
+        method: "POST", url: `/api/v1/admin/beta/campaigns/${campaignId}/start`,
+        headers: requestHeaders({ cookie: operator.cookie, "x-csrf-token": operator.csrf }),
+        payload: { confirmation: "START_CLOSED_BETA", reason: "begin seven day validation" },
+      });
+      assert.equal(started.statusCode, 200, started.body);
+
+      const premature = await app.inject({
+        method: "POST", url: `/api/v1/admin/beta/campaigns/${campaignId}/complete`,
+        headers: requestHeaders({ cookie: operator.cookie, "x-csrf-token": operator.csrf }),
+        payload: { confirmation: "COMPLETE_CLOSED_BETA", reason: "attempt early completion" },
+      });
+      assert.equal(premature.statusCode, 409, premature.body);
+
+      const listed = await app.inject({
+        method: "GET", url: "/api/v1/admin/beta/campaigns",
+        headers: requestHeaders({ cookie: operator.cookie }),
+      });
+      assert.equal(listed.statusCode, 200, listed.body);
+      const campaign = listed.json().data.items.find((item: { id: string }) => item.id === campaignId);
+      assert.equal(campaign.member_count, 10);
+      assert.equal(campaign.completion_ready, false);
+    } finally {
+      if (campaignId) await pool.query("DELETE FROM beta_campaigns WHERE id = $1", [campaignId]);
+      if (cohortUserIds.length) {
+        await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [cohortUserIds]);
+      }
+    }
+  },
+);
+
+test(
   "updating a missing plan returns not found instead of creating it",
   integrationOptions,
   async () => {
