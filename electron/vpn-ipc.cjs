@@ -8,6 +8,7 @@ function safeFailure(code, error) {
     },
   };
 }
+const { resolveGameRoutePolicy } = require("./game-route-policy.cjs");
 
 function normalizeLocation(input) {
   const location = input?.location;
@@ -17,7 +18,7 @@ function normalizeLocation(input) {
       ? { countryCode: location.countryCode }
       : {}),
     ...(typeof location.region === "string" ? { region: location.region } : {}),
-    ...(Number.isInteger(location.pathCount) && location.pathCount >= 2 && location.pathCount <= 5
+    ...(location.pathCount === "auto" || (Number.isInteger(location.pathCount) && location.pathCount >= 2 && location.pathCount <= 5)
       ? { pathCount: location.pathCount } : {}),
   };
 }
@@ -33,10 +34,11 @@ function createVpnIpcHandlers({ connection, readSplitState }) {
     async connect(input) {
       try {
         const split = readSplitState();
+        const policy = resolveGameRoutePolicy(split.selectedApps, normalizeLocation(input).pathCount ?? "auto");
         const state = await connection.connect({
           mode: split.mode,
           apps: split.selectedApps,
-          ...normalizeLocation(input),
+          ...normalizeLocation(input), pathCount: policy.pathCount, routePolicy: policy,
         });
         return { ok: true, state };
       } catch (error) {

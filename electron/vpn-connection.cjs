@@ -114,6 +114,7 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
             status: "connected",
             node: authorization.paths[0].node,
             paths: authorization.paths.map((path) => path.node),
+            routePolicy: input.routePolicy ?? null,
             leaseExpiresAt: authorization.lease_expires_at,
             error: null,
           };

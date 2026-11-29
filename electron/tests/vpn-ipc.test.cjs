@@ -28,6 +28,19 @@ test("VPN IPC uses persisted selected applications instead of renderer paths", a
   assert.deepEqual(received.apps, [{ path: "C:\\Games\\Allowed.exe" }]);
   assert.equal(received.countryCode, "DE");
   assert.equal(received.pathCount, 4);
+  assert.equal(received.routePolicy.id, "balanced-manual");
+});
+
+test("VPN IPC automatically selects a competitive game route policy", async () => {
+  let received;
+  const handlers = createVpnIpcHandlers({
+    connection: { getState: () => ({ status: "idle" }), connect: async (input) => { received = input; return { status: "connected" }; }, disconnect: async () => ({}) },
+    readSplitState: () => ({ mode: "selected-only", selectedApps: [{ path: "C:\\Games\\PUBG\\TslGame.exe" }] }),
+  });
+  const result = await handlers.connect({ location: { pathCount: "auto" } });
+  assert.equal(result.ok, true);
+  assert.equal(received.pathCount, 3);
+  assert.equal(received.routePolicy.id, "competitive");
 });
 
 test("VPN IPC returns bounded errors and never exposes stacks", async () => {
