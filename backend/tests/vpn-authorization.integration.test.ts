@@ -314,7 +314,8 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
       const visible = await app.inject({ method: "POST", url: "/api/v1/vpn/nodes",
         headers: { authorization: `Bearer ${token}` }, payload: {} });
       assert.equal(visible.statusCode, 200, visible.body);
-      assert.deepEqual(visible.json().data.nodes.map((node: any) => node.id), [preferredIds[0], multiNodeIds[0]]);
+      assert.deepEqual(visible.json().data.nodes.map((node: any) => node.id),
+        [ids.node, preferredIds[0], multiNodeIds[0]]);
       const wrongCountry = await authorizeMulti(2, "NL");
       assert.equal(wrongCountry.statusCode, 503, wrongCountry.body);
       const response = await authorizeMulti(2, "DE", "multi");
