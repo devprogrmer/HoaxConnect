@@ -461,7 +461,7 @@ export default function App() {
     useState<ConnectionState>("idle");
   const [vpnError, setVpnError] = useState("");
   const [activePathCount, setActivePathCount] = useState(0);
-  const [multiPathCount, setMultiPathCount] = useState(2);
+  const [multiPathCount, setMultiPathCount] = useState<"auto" | number>("auto");
 
   async function performSignOut(allDevices: boolean) {
     if (logoutBusy) return;
@@ -1188,7 +1188,8 @@ export default function App() {
             <label className="field">
               <span>SIMULTANEOUS IRAN ENTRY PATHS</span>
               <select value={multiPathCount} disabled={connection !== "idle" && connection !== "error"}
-                onChange={(event) => setMultiPathCount(Number(event.target.value))}>
+                onChange={(event) => setMultiPathCount(event.target.value === "auto" ? "auto" : Number(event.target.value))}>
+                <option value="auto">Auto — game-aware</option>
                 {[2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} paths</option>)}
               </select>
             </label>

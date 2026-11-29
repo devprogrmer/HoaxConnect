@@ -628,7 +628,7 @@ declare global {
       connect(location?: {
         countryCode?: string;
         region?: string;
-        pathCount?: number;
+        pathCount?: number | "auto";
       }): Promise<HoaxVpnResponse>;
       disconnect(): Promise<HoaxVpnResponse>;
     };
