@@ -78,6 +78,11 @@ const emailVerificationRequired = boolean(
 
 const emailProvider = process.env.EMAIL_PROVIDER?.trim() || "none";
 
+const paymentCallbackBaseUrl = process.env.PAYMENT_CALLBACK_BASE_URL?.trim() || "";
+if (paymentCallbackBaseUrl && !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(paymentCallbackBaseUrl)) {
+  throw new Error("PAYMENT_CALLBACK_BASE_URL must be an HTTPS origin without a path");
+}
+
 function origins(name: string): Set<string> {
   return new Set(
     (process.env[name] || "")
@@ -147,6 +152,7 @@ export const config = Object.freeze({
   emailVerificationRequired,
   emailProvider,
   paymentProvider: process.env.PAYMENT_PROVIDER?.trim() || "none",
+  paymentCallbackBaseUrl,
 
   corsAllowedOrigins: new Set([
     ...corsAllowedOrigins,

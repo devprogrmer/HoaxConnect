@@ -538,6 +538,22 @@ declare global {
   type HoaxReportingResponse = { ok: true; permissions: HoaxReportingPermissions; lastSentAt: string | null } | HoaxAuthFailure;
 
   interface HoaxAPI {
+    payments: {
+      plans(): Promise<{
+        ok: boolean;
+        plans?: Array<{
+          id: string; code: string; name: string; duration_days: number;
+          traffic_quota_bytes: string; device_limit: number;
+          concurrent_session_limit: number; price_minor: string; currency: string;
+          metadata: Record<string, unknown>;
+        }>;
+        error?: { code: string; message: string };
+      }>;
+      checkout(planId: string): Promise<{
+        ok: boolean; paymentId?: string; status?: string;
+        error?: { code: string; message: string };
+      }>;
+    };
     reporting: {
       getSettings(): Promise<HoaxReportingResponse>;
       setPermissions(permissions: HoaxReportingPermissions): Promise<HoaxReportingResponse>;

@@ -708,6 +708,12 @@ function createElectronAuthOwner({
     disconnectVpn() {
       return serial(() => vpnApi.disconnect());
     },
+    listPlans() {
+      return serial(() => requestAuthenticated("/api/v1/client/plans/query", {}));
+    },
+    createCheckout(input) {
+      return serial(() => requestAuthenticated("/api/v1/client/payments/checkout", input));
+    },
     reportDeviceState(payload, expectedDeviceId) {
       return serial(async () => {
         if (!accessToken || currentState.device?.id !== expectedDeviceId) {
