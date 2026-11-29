@@ -5,7 +5,7 @@
 3. Adaptive multi-path with bidirectional deduplication and bounded overhead — IMPLEMENTED_AND_INTEGRATION_TESTED. Field validation on independent Iran/Turkey hosts remains a release gate.
 4. Windows 10/11 packaged client, split routing, sleep/restart and cleanup — IMPLEMENTED_AND_INTEGRATION_TESTED. Final physical Windows 10/11 validation remains a release gate.
 5. PUBG and Warzone on at least two Iran ISPs at peak hours — AUTOMATED_FIELD_HARNESS_READY. Four passing physical match reports (two games × two independent Iran ISPs) remain the release gate.
-6. Signed installer and verified updater — IN_PROGRESS.
+6. Signed installer and verified updater — SIGNING_PIPELINE_READY. A trusted HoaxConnect code-signing certificate and the first successful signed release run remain the release gate.
 7. Operations, admin controls, security review and recovery — IN_PROGRESS.
 8. Closed beta with 10–20 users for at least seven days — NOT_STARTED.
 9. Subscription, payment reconciliation and commercial release — NOT_STARTED.
