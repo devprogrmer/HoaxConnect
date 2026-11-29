@@ -144,6 +144,6 @@ test("registry entries with only InstallLocation discover top-level executables"
       executable: null,
       installLocation,
     }),
-    [path.join(installLocation, "ActualGame.exe")],
+    [path.win32.normalize(path.join(installLocation, "ActualGame.exe"))],
   );
 });

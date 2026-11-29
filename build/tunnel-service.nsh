@@ -19,7 +19,7 @@
 !macro customUnInstall
   DetailPrint "Removing HoaxConnect Tunnel service"
   ReadEnvStr $R0 "ProgramData"
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop HoaxConnectTunnel'
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Stop-Service -Name HoaxConnectTunnel -Force -ErrorAction SilentlyContinue; $$service = Get-Service -Name HoaxConnectTunnel -ErrorAction SilentlyContinue; if ($$service) { $$service.WaitForStatus([System.ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(15)) }"'
   nsExec::ExecToLog '"$SYSDIR\sc.exe" delete HoaxConnectTunnel'
   ${ifNot} ${isUpdated}
     RMDir /r "$R0\HoaxConnect\Tunnel"

@@ -66,6 +66,19 @@ public sealed class TunnelCoordinator(ITunnelPlatform platform)
         finally { _gate.Release(); }
     }
 
+    public async Task RecoverAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            CancelLeaseExpiry();
+            _status = new("recovering", _status.Generation, null);
+            await platform.CleanupOwnedStateAsync(cancellationToken);
+            _status = new("idle", null, null);
+        }
+        finally { _gate.Release(); }
+    }
+
     private void ScheduleLeaseExpiry(string generation, DateTimeOffset expiresAt)
     {
         CancelLeaseExpiry();

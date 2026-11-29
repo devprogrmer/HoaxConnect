@@ -105,7 +105,8 @@ test("service client exposes only the supported tunnel commands", async () => {
   await client.status();
   await client.connect({ generation: "g", applicationPaths: [], authorization: {} });
   await client.disconnect({ generation: "g", reason: "test" });
-  assert.deepEqual(methods, ["status", "connect", "disconnect"]);
+  await client.recover();
+  assert.deepEqual(methods, ["status", "connect", "disconnect", "recover"]);
   assert.equal(Object.hasOwn(client, "request"), false);
 });
 

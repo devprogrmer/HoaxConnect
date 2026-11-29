@@ -75,6 +75,24 @@ jobs:
           }
           node ./scripts/smoke-installed-tunnel.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Restart-Service HoaxConnectTunnel
+          (Get-Service HoaxConnectTunnel).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
+          node ./scripts/smoke-installed-tunnel.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify silent uninstall cleanup
+        shell: powershell
+        run: |
+          $uninstaller = Join-Path $env:ProgramFiles 'HoaxConnect\Uninstall HoaxConnect.exe'
+          if (-not (Test-Path $uninstaller)) { throw 'Installed uninstaller is missing.' }
+          $result = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Uninstaller exited with code $($result.ExitCode)" }
+          if (Get-Service HoaxConnectTunnel -ErrorAction SilentlyContinue) {
+            throw 'Uninstall left the HoaxConnect tunnel service installed.'
+          }
+          if (Test-Path "$env:ProgramData\HoaxConnect\Tunnel") {
+            throw 'Uninstall left owned tunnel state behind.'
+          }
 
       - uses: actions/upload-artifact@v4
         with:

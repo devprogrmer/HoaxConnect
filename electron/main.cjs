@@ -6,6 +6,9 @@ const {
   session,
   safeStorage,
   net,
+  powerMonitor,
+  Tray,
+  Menu,
 } = require("electron");
 
 const path = require("path");
@@ -15,6 +18,7 @@ const { createDeviceReporter } = require("./device-reporting.cjs");
 const { createVpnConnection } = require("./vpn-connection.cjs");
 const { createVpnServiceClient } = require("./vpn-service-client.cjs");
 const { createVpnIpcHandlers } = require("./vpn-ipc.cjs");
+const { createDesktopLifecycle } = require("./desktop-lifecycle.cjs");
 
 const {
   pingHost,
@@ -57,6 +61,9 @@ app.setAppUserModelId(
 );
 
 let mainWindow = null;
+let desktopLifecycle = null;
+let authRuntime = null;
+let finalizingQuit = false;
 
 const hasSingleInstanceLock =
   app.requestSingleInstanceLock();
@@ -512,15 +519,6 @@ function registerAuthIPC() {
     readSplitState,
   });
   reporter.start();
-  let quitting = false;
-  app.on("before-quit", (event) => {
-    if (quitting) return;
-    quitting = true;
-    event.preventDefault();
-    let timeout;
-    Promise.race([reporter.stop(), new Promise((resolve) => { timeout = setTimeout(resolve, 2000); })])
-      .finally(() => { clearTimeout(timeout); app.quit(); });
-  });
 
   function trusted(event) {
     return isTrustedAuthSender(
@@ -601,6 +599,7 @@ function registerAuthIPC() {
     try { return { ok: true, ...await reporter.setPermissions(input) }; }
     catch { return { ok: false, error: { code: "SETTINGS_SAVE_FAILED", message: "Reporting settings could not be saved." } }; }
   });
+  return { vpnConnection, reporter };
 }
 
 function createWindow() {
@@ -617,6 +616,8 @@ function createWindow() {
 
       title:
         "HoaxConnect",
+
+      show: !process.argv.includes("--hidden"),
 
       autoHideMenuBar:
         true,
@@ -687,6 +688,13 @@ function createWindow() {
     );
 
   mainWindow.on(
+    "close",
+    (event) => {
+      desktopLifecycle?.handleWindowClose(event);
+    }
+  );
+
+  mainWindow.on(
     "closed",
     () => {
       mainWindow = null;
@@ -735,11 +743,24 @@ app.whenReady().then(() => {
     );
 
   registerIPC();
-  registerAuthIPC();
+  authRuntime = registerAuthIPC();
+
+  desktopLifecycle = createDesktopLifecycle({
+    app,
+    powerMonitor,
+    createTray: (icon) => new Tray(icon),
+    buildMenu: (items) => Menu.buildFromTemplate(items),
+    iconPath: path.join(__dirname, "..", "build", "icon.ico"),
+    connection: authRuntime.vpnConnection,
+    getWindow: () => mainWindow,
+  });
+  desktopLifecycle.start();
 
   registerUpdater();
 
-  createWindow();
+  authRuntime.vpnConnection.recover("app_startup")
+    .catch(() => {})
+    .finally(createWindow);
 });
 
 app.on(
@@ -758,17 +779,26 @@ app.on(
 app.on(
   "window-all-closed",
   () => {
-    if (
-      process.platform !==
-      "darwin"
-    ) {
-      app.quit();
-    }
+    // The Windows client remains available in the tray. Explicit Quit owns
+    // shutdown and performs fail-closed tunnel cleanup first.
   }
 );
 
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (!finalizingQuit && authRuntime) {
+    event.preventDefault();
+    finalizingQuit = true;
+    let timeout;
+    Promise.race([
+      Promise.allSettled([desktopLifecycle?.stop(), authRuntime.reporter.stop()]),
+      new Promise((resolve) => { timeout = setTimeout(resolve, 4000); }),
+    ]).finally(() => {
+      clearTimeout(timeout);
+      app.quit();
+    });
+    return;
+  }
   try {
     stopTrafficHelper();
   } catch {}

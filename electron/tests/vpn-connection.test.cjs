@@ -216,3 +216,43 @@ test("simultaneous disconnects revoke the active lease once", async () => {
   assert.equal(calls, 1);
   assert.equal(connection.getState().status, "idle");
 });
+
+test("startup recovery force-cleans an orphaned service generation", async () => {
+  const calls = [];
+  const connection = createVpnConnection({
+    api: {
+      authorizeMulti: async () => assert.fail(),
+      disconnect: async () => calls.push("remote-revoke"),
+    },
+    service: {
+      identity: async () => assert.fail(), connect: async () => assert.fail(),
+      disconnect: async () => assert.fail(),
+      recover: async () => calls.push("local-recover"),
+    },
+  });
+
+  assert.equal((await connection.recover()).status, "idle");
+  assert.deepEqual(calls, ["local-recover", "remote-revoke"]);
+});
+
+test("disconnect cleans local routing before a slow Backend revocation", async () => {
+  const calls = [];
+  let releaseRemote;
+  const remoteGate = new Promise((resolve) => { releaseRemote = resolve; });
+  const connection = createVpnConnection({
+    api: {
+      authorizeMulti: async () => authorization(),
+      disconnect: async () => { calls.push("remote-start"); await remoteGate; },
+    },
+    service: {
+      identity: async () => ({ publicKey: CLIENT_KEY }), connect: async () => {},
+      disconnect: async () => calls.push("local-clean"), recover: async () => {},
+    },
+  });
+  await connection.connect({ mode: "selected-only", apps: [APP] });
+  const pending = connection.disconnect("system_suspend");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["local-clean", "remote-start"]);
+  releaseRemote();
+  await pending;
+});

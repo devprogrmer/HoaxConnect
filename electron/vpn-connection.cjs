@@ -144,7 +144,7 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
       try { return await work; } finally { if (connecting === work) connecting = null; }
     },
 
-    async disconnect() {
+    async disconnect(reason = "user_disconnect") {
       if (disconnecting) return disconnecting;
       const work = (async () => {
         if (connecting) { try { await connecting; } catch {} }
@@ -152,21 +152,40 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
         const hadRemoteSession = state.status === "connected" || state.status === "connecting";
         cancelLeaseTimer();
         state = { ...state, status: "disconnecting", error: null };
+        let localError = null;
         let remoteError = null;
-        if (hadRemoteSession) {
-          try { await api.disconnect(); } catch (error) { remoteError = error; }
-        }
         try {
-          await service.disconnect({ generation, reason: "user_disconnect" });
+          await service.disconnect({ generation, reason });
+        } catch (error) {
+          localError = error;
         } finally {
           activeGeneration = null;
           state = { status: "idle", node: null, leaseExpiresAt: null, error: null };
         }
+        if (hadRemoteSession) {
+          try { await api.disconnect(); } catch (error) { remoteError = error; }
+        }
+        if (localError) throw localError;
         if (remoteError) throw remoteError;
         return publicState(state);
       })();
       disconnecting = work;
       try { return await work; } finally { if (disconnecting === work) disconnecting = null; }
+    },
+
+    async recover(reason = "app_startup") {
+      if (connecting) { try { await connecting; } catch {} }
+      cancelLeaseTimer();
+      let localError = null;
+      try { await service.recover({ reason }); }
+      catch (error) { localError = error; }
+      finally {
+        activeGeneration = null;
+        state = { status: "idle", node: null, leaseExpiresAt: null, error: null };
+      }
+      try { await api.disconnect(); } catch {}
+      if (localError) throw localError;
+      return publicState(state);
     },
   });
 }

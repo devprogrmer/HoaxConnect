@@ -86,6 +86,22 @@ public sealed class TunnelCoordinatorTests
         Assert.Equal("LEASE_EXPIRED", coordinator.Status.ErrorCode);
     }
 
+    [Fact]
+    public async Task RecoveryForceCleansAnOrphanedGenerationAndIsIdempotent()
+    {
+        var platform = new FakePlatform();
+        var coordinator = new TunnelCoordinator(platform);
+        await coordinator.InitializeAsync(CancellationToken.None);
+        await coordinator.ConnectAsync(Request("orphaned-generation"), CancellationToken.None);
+
+        await coordinator.RecoverAsync(CancellationToken.None);
+        await coordinator.RecoverAsync(CancellationToken.None);
+
+        Assert.Equal("idle", coordinator.Status.Status);
+        Assert.Null(coordinator.Status.Generation);
+        Assert.Equal(3, platform.Calls.Count(call => call == "cleanup"));
+    }
+
     private static ConnectRequest Request(string generation) => new(
         generation,
         [@"C:\\Games\\Game.exe"],
