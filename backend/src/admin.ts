@@ -1724,7 +1724,7 @@ async function listProviderStatuses() {
         credentials_saved: Boolean(row),
         masked_metadata: row?.masked_metadata ?? {},
         enabled: row?.enabled ?? false,
-        adapter_available: false,
+        adapter_available: provider === "zarinpal",
         updated_at: row?.updated_at ?? null,
       };
     }),
@@ -1788,11 +1788,30 @@ async function saveProviderCredentials(
       );
       return {
         ...result.rows[0],
-        adapter_available: false,
+        adapter_available: provider === "zarinpal",
       };
     },
     { provider, credential_names: Object.keys(input.credentials) },
   );
+  return { data };
+}
+
+async function setProviderEnabled(request: FastifyRequest, admin: AdminContext) {
+  const provider = providerNameSchema.parse((request.params as { provider: string }).provider);
+  const input = z.object({ enabled: z.boolean(), reason: reasonSchema }).parse(request.body);
+  if (provider !== "zarinpal" && input.enabled) {
+    throw apiError(409, "PROVIDER_ADAPTER_UNAVAILABLE", "This provider adapter is not available.");
+  }
+  const data = await auditedMutation(request, admin,
+    input.enabled ? "provider.enable" : "provider.disable", "provider", provider, input.reason,
+    async (client) => {
+      const result = await client.query(
+        `UPDATE admin_provider_secrets SET enabled = $2, updated_by_admin_id = $3, updated_at = now()
+         WHERE provider = $1 RETURNING provider, masked_metadata, enabled, updated_at`,
+        [provider, input.enabled, admin.id]);
+      if (!result.rows[0]) throw notFound("Provider credentials");
+      return { ...result.rows[0], credentials_saved: true, adapter_available: provider === "zarinpal" };
+    }, { provider, enabled: input.enabled });
   return { data };
 }
 
@@ -2900,5 +2919,10 @@ export async function registerAdminRoutes(
       async (request, _reply, admin) => saveProviderCredentials(request, admin),
       true,
     ),
+  );
+  app.patch(
+    "/api/v1/admin/providers/:provider/status",
+    adminHandler("providers.secrets.write", async (request, _reply, admin) =>
+      setProviderEnabled(request, admin), true),
   );
 }

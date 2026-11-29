@@ -1728,17 +1728,4 @@ export async function registerAuthRoutes(
     })
   );
 
-  app.post(
-    "/api/v1/client/payments/checkout",
-    async (request) => {
-      await authenticate(request);
-
-      throw new ApiError(
-        503,
-        "PAYMENT_PROVIDER_NOT_CONFIGURED",
-        "A payment provider has not been configured."
-      );
-    }
-  );
-
 }

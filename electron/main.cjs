@@ -9,6 +9,7 @@ const {
   powerMonitor,
   Tray,
   Menu,
+  shell,
 } = require("electron");
 
 const path = require("path");
@@ -599,6 +600,29 @@ function registerAuthIPC() {
   ipcMain.handle("auth:logout-all", async (event) => {
     if (!trusted(event)) return rejected();
     return await authOwner.logoutAll();
+  });
+  ipcMain.handle("payments:plans", async (event) => {
+    if (!trusted(event)) return rejected();
+    try { return { ok: true, ...(await authOwner.listPlans()) }; }
+    catch (error) { return { ok: false, error: { code: error?.backendCode || "PLANS_FAILED", message: error?.message || "Plans could not be loaded." } }; }
+  });
+  ipcMain.handle("payments:checkout", async (event, input) => {
+    if (!trusted(event)) return rejected();
+    try {
+      if (!input || typeof input.planId !== "string" || !/^[0-9a-f-]{36}$/i.test(input.planId))
+        throw new Error("A valid plan is required.");
+      const result = await authOwner.createCheckout({
+        plan_id: input.planId,
+        idempotency_key: require("node:crypto").randomUUID(),
+      });
+      const redirect = result?.redirect_url;
+      if (typeof redirect !== "string" || !/^https:\/\/www\.zarinpal\.com\/pg\/StartPay\/[A-Za-z0-9_-]+$/.test(redirect))
+        throw new Error("The Backend returned an invalid payment address.");
+      await shell.openExternal(redirect);
+      return { ok: true, paymentId: result.payment_id, status: result.status };
+    } catch (error) {
+      return { ok: false, error: { code: error?.backendCode || "CHECKOUT_FAILED", message: error?.message || "Checkout could not be started." } };
+    }
   });
   ipcMain.handle("vpn:status", async (event) => {
     if (!trusted(event)) return rejected();

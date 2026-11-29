@@ -67,6 +67,11 @@ contextBridge.exposeInMainWorld(
       setPermissions: (permissions) => ipcRenderer.invoke("reporting:set-permissions", permissions),
     },
 
+    payments: {
+      plans: () => ipcRenderer.invoke("payments:plans"),
+      checkout: (planId) => ipcRenderer.invoke("payments:checkout", { planId }),
+    },
+
     apps: {
       list() {
         return ipcRenderer.invoke(

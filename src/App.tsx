@@ -74,6 +74,7 @@ type Plan = {
   devices: number;
   price: string;
   recommended?: boolean;
+  currency?: string;
 };
 
 type AppSettings = {
@@ -619,6 +620,8 @@ export default function App() {
   }>(null);
 
   const [activePlan, setActivePlan] = useState(PLANS[1]);
+  const [plans, setPlans] = useState<Plan[]>(PLANS);
+  const [checkoutBusy, setCheckoutBusy] = useState("");
 
   const [settings, setSettings] = useState<AppSettings>({
     autoConnect: false,
@@ -675,6 +678,29 @@ export default function App() {
     void refreshServers();
     const timer = window.setInterval(() => void refreshServers(), 15000);
     return () => window.clearInterval(timer);
+  }, [loggedIn]);
+
+  useEffect(() => {
+    if (!loggedIn || !window.hoax?.payments) return;
+    let cancelled = false;
+    void window.hoax.payments.plans().then((result) => {
+      if (cancelled || !result.ok || !result.plans?.length) return;
+      const mapped = result.plans.map((plan) => ({
+        id: plan.id,
+        name: plan.name,
+        days: plan.duration_days,
+        traffic: Math.round(Number(plan.traffic_quota_bytes) / 1_000_000_000),
+        devices: plan.device_limit,
+        price: plan.currency === "IRR"
+          ? `${(Number(plan.price_minor) / 10).toLocaleString("fa-IR")} تومان`
+          : `${plan.price_minor} ${plan.currency}`,
+        currency: plan.currency,
+        recommended: plan.metadata?.recommended === true,
+      }));
+      setPlans(mapped);
+      setActivePlan((current) => mapped.find((plan) => plan.id === current.id) || mapped[0]);
+    });
+    return () => { cancelled = true; };
   }, [loggedIn]);
 
   function notify(message: string) {
@@ -1969,7 +1995,7 @@ export default function App() {
         </article>
 
         <div className="planGrid">
-          {PLANS.map((plan) => (
+          {plans.map((plan) => (
             <article
               key={plan.id}
               className={`planOption ${
@@ -2008,16 +2034,23 @@ export default function App() {
                     ? "secondaryAction"
                     : "primaryAction"
                 }
-                onClick={() => {
+                disabled={checkoutBusy === plan.id}
+                onClick={async () => {
                   setActivePlan(plan);
-                  notify(`${plan.name} selected in test mode.`);
+                  const payments = window.hoax?.payments;
+                  if (!payments) { notify("Payment is available in the desktop app."); return; }
+                  setCheckoutBusy(plan.id);
+                  try {
+                    const result = await payments.checkout(plan.id);
+                    notify(result.ok ? "Secure payment page opened in your browser." : (result.error?.message || "Checkout failed."));
+                  } finally { setCheckoutBusy(""); }
                 }}
               >
                 <CreditCard size={16} />
 
                 {activePlan.id === plan.id
-                  ? "CURRENT PLAN"
-                  : "SELECT PLAN"}
+                  ? "RENEW PLAN"
+                  : checkoutBusy === plan.id ? "OPENING..." : "BUY PLAN"}
               </button>
             </article>
           ))}
