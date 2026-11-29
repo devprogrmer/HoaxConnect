@@ -8,7 +8,8 @@ async function verifyInstalledService() {
   const first = await service.identity();
   assert.match(first.publicKey, /^[A-Za-z0-9+/]{43}=$/);
   assert.equal((await service.identity()).publicKey, first.publicKey);
-  console.log("Installed Windows service responds to status and preserves its WireGuard identity.");
+  assert.equal((await service.recover()).status, "idle");
+  console.log("Installed Windows service responds, preserves identity and performs recovery cleanup.");
 }
 
 verifyInstalledService().catch((error) => {

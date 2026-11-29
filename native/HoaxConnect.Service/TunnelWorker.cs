@@ -8,7 +8,16 @@ public sealed class TunnelWorker(TunnelCoordinator coordinator, NamedPipeControl
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await coordinator.InitializeAsync(stoppingToken);
-        await server.RunAsync(stoppingToken);
+        try
+        {
+            await coordinator.InitializeAsync(stoppingToken);
+            await server.RunAsync(stoppingToken);
+        }
+        finally
+        {
+            // A service stop, Windows shutdown or upgrade must not leave an
+            // owned TUN, routing process, DNS rule or firewall policy behind.
+            await coordinator.RecoverAsync(CancellationToken.None);
+        }
     }
 }

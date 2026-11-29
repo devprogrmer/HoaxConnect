@@ -57,6 +57,10 @@ public sealed class ProtocolHandlerTests : IDisposable
         var disconnected = await Send(handler, "disconnect", new { generation = "generation-1", reason = "test" });
         Assert.True(disconnected.Ok);
         Assert.Equal("idle", coordinator.Status.Status);
+
+        var recovered = await Send(handler, "recover", new { reason = "app_startup" });
+        Assert.True(recovered.Ok);
+        Assert.Equal("idle", recovered.Result.GetProperty("status").GetString());
     }
 
     [Fact]

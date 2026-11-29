@@ -90,6 +90,7 @@ function createVpnServiceClient({
     identity: () => call("identity", {}),
     connect: (params) => call("connect", params),
     disconnect: (params) => call("disconnect", params),
+    recover: () => call("recover", {}),
   });
 }
 

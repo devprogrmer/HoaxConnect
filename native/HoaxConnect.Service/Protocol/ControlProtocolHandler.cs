@@ -47,6 +47,7 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
                 "identity" => ControlResponse.Success(request.Id, await Identity(cancellationToken)),
                 "connect" => await Connect(request, cancellationToken),
                 "disconnect" => await Disconnect(request, cancellationToken),
+                "recover" => await Recover(request, cancellationToken),
                 _ => ControlResponse.Failure(request.Id, "UNKNOWN_METHOD", "The requested method is not supported."),
             };
         }
@@ -97,6 +98,14 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
     {
         var input = request.Params.Deserialize<DisconnectInput>(JsonOptions) ?? throw new InvalidDataException();
         await coordinator.DisconnectAsync(input.Generation, cancellationToken);
+        return ControlResponse.Success(request.Id, coordinator.Status);
+    }
+
+    private async Task<ControlResponse> Recover(ControlRequest request, CancellationToken cancellationToken)
+    {
+        if (request.Params.ValueKind is not JsonValueKind.Object)
+            throw new InvalidDataException();
+        await coordinator.RecoverAsync(cancellationToken);
         return ControlResponse.Success(request.Id, coordinator.Status);
     }
 
