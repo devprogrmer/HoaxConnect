@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import type {
   FastifyInstance,
@@ -1045,7 +1045,8 @@ const nodeCreateSchema = z.object({
   city: z.string().trim().max(120).nullable().optional(),
   hostname: z.string().trim().min(3).max(255),
   public_endpoint: z.string().trim().min(3).max(255),
-  public_key: z.string().regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/),
+  tunnel_cidr: z.string().trim().regex(/^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2\d|30)$/),
+  listen_port: z.number().int().min(1).max(65535),
   capacity_peers: z.number().int().min(0).max(1_000_000),
   reason: reasonSchema,
 });
@@ -1317,7 +1318,7 @@ async function changeRoutePhase(request: FastifyRequest, admin: AdminContext,
 async function listNodes() {
   const result = await pool.query(
     `SELECT n.id, n.name, n.country_code, n.region, n.city,
-            n.hostname, n.public_endpoint,
+            n.hostname, n.public_endpoint, n.tunnel_cidr::text, n.listen_port,
             CASE WHEN n.status = 'online' AND
                       (n.last_seen_at IS NULL OR n.last_seen_at <= now() - interval '90 seconds')
                    THEN 'offline'
@@ -1354,10 +1355,11 @@ async function createNode(
         const result = await client.query(
           `INSERT INTO vpn_nodes (
              id, name, country_code, region, city, hostname,
-             public_endpoint, public_key, capacity_peers, enabled, status
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, 'offline')
+             public_endpoint, public_key, tunnel_cidr, listen_port,
+             capacity_peers, enabled, status
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::cidr, $10, $11, false, 'offline')
            RETURNING id, name, country_code, region, city, hostname,
-                     public_endpoint, status::text AS status,
+                     public_endpoint, tunnel_cidr::text, listen_port, status::text AS status,
                      capacity_peers, current_peers, enabled, last_seen_at`,
           [
             nodeId,
@@ -1367,7 +1369,9 @@ async function createNode(
             input.city ?? null,
             input.hostname,
             input.public_endpoint,
-            input.public_key,
+            randomBytes(32).toString("base64"),
+            input.tunnel_cidr,
+            input.listen_port,
             input.capacity_peers,
           ],
         );
@@ -1384,6 +1388,28 @@ async function createNode(
   return { data };
 }
 
+const enrollmentTokenSchema = z.object({
+  ttl_minutes: z.number().int().min(1).max(60).default(15),
+  reason: reasonSchema,
+}).strict();
+
+async function createNodeEnrollmentToken(request: FastifyRequest, admin: AdminContext) {
+  const nodeId = uuidSchema.parse((request.params as { nodeId: string }).nodeId);
+  const input = enrollmentTokenSchema.parse(request.body);
+  const token = randomBytes(32).toString("base64url");
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const data = await auditedMutation(request, admin, "node.enrollment_token.create", "vpn_node", nodeId,
+    input.reason, async (client) => {
+      const result = await client.query<{ expires_at: Date }>(
+        `INSERT INTO vpn_node_enrollment_tokens (vpn_node_id, token_hash, expires_at, created_by_admin_id)
+         SELECT id, $2, now() + ($3 * interval '1 minute'), $4 FROM vpn_nodes WHERE id = $1
+         RETURNING expires_at`, [nodeId, tokenHash, input.ttl_minutes, admin.id]);
+      if (!result.rows[0]) throw notFound("VPN node");
+      return { token, expires_at: result.rows[0].expires_at.toISOString() };
+    }, { ttl_minutes: input.ttl_minutes });
+  return { data };
+}
+
 const nodePatchSchema = z.object({
   name: z.string().trim().min(2).max(120).optional(),
   country_code: z.string().trim().regex(/^[A-Za-z]{2}$/)
@@ -1392,6 +1418,8 @@ const nodePatchSchema = z.object({
   city: z.string().trim().max(120).nullable().optional(),
   hostname: z.string().trim().min(3).max(255).optional(),
   public_endpoint: z.string().trim().min(3).max(255).optional(),
+  tunnel_cidr: z.string().trim().regex(/^(?:\d{1,3}\.){3}\d{1,3}\/(?:1[6-9]|2\d|30)$/).optional(),
+  listen_port: z.number().int().min(1).max(65535).optional(),
   capacity_peers: z.number().int().min(0).max(1_000_000).optional(),
   enabled: z.boolean().optional(),
   status: z.enum(["offline", "maintenance", "disabled"]).optional(),
@@ -1413,6 +1441,8 @@ async function updateNode(
     ["city", "city"],
     ["hostname", "hostname"],
     ["public_endpoint", "public_endpoint"],
+    ["tunnel_cidr", "tunnel_cidr"],
+    ["listen_port", "listen_port"],
     ["capacity_peers", "capacity_peers"],
     ["enabled", "enabled"],
     ["status", "status"],
@@ -1462,7 +1492,7 @@ async function updateNode(
          SET ${assignments.join(", ")}, updated_at = now()
          WHERE id = $1
          RETURNING id, name, country_code, region, city, hostname,
-                   public_endpoint, status::text AS status,
+                   public_endpoint, tunnel_cidr::text, listen_port, status::text AS status,
                    capacity_peers, current_peers, enabled, last_seen_at`,
         params,
       );
@@ -2827,6 +2857,12 @@ export async function registerAdminRoutes(
       ),
       true,
     ),
+  );
+
+  app.post(
+    "/api/v1/admin/nodes/:nodeId/enrollment-token",
+    adminHandler("nodes.write", async (request, _reply, admin) =>
+      createNodeEnrollmentToken(request, admin), true),
   );
 
   app.get(

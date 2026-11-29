@@ -1,5 +1,8 @@
 # HoaxConnect
 
+راهنمای فارسی نصب از صفر، ثبت سرورها، ساخت Route Group و تمام تب‌های پنل:
+[docs/FA_BEGINNER_INSTALL_AND_ADMIN_GUIDE.md](docs/FA_BEGINNER_INSTALL_AND_ADMIN_GUIDE.md)
+
 HoaxConnect contains the backend control plane, React/Electron client source,
 native traffic helper, and transactional deployment tooling for Ubuntu.
 
