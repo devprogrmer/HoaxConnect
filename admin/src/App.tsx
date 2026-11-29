@@ -1122,6 +1122,7 @@ function BetaPage({ refresh, admin }: { refresh: number; admin: Admin }) {
       <button className="primary-button" disabled={busy}>Create planned campaign</button>
     </form>}
     {message && <ErrorNotice message={message} />}
+    {admin.role === "superadmin" && result.data?.some((provider) => provider.provider === "openai" && provider.enabled) && <AiDiagnosisPanel />}
     <div className="provider-grid">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : (result.data?.items || []).map((campaign) => <section className="section-panel provider-panel" key={campaign.id}>
       <div className="provider-head"><div><h2>{campaign.name}</h2><small>{campaign.elapsed_days} / {campaign.duration_days} elapsed days</small></div><StatusBadge value={campaign.status} /></div>
       <div className="provider-meta"><span><small>Members</small>{campaign.member_count} / {campaign.target_users}</span><span><small>Qualified</small>{campaign.qualified_members} / {campaign.target_users}</span><span><small>Ends</small>{formatDate(campaign.ends_at)}</span></div>
@@ -1185,13 +1186,44 @@ function SecurityPage({ refresh, admin }: { refresh: number; admin: Admin }) {
   </>;
 }
 
-type ProviderRecord = { provider: "sms.ir" | "zarinpal"; credentials_saved: boolean; masked_metadata: Record<string, string>; enabled: boolean; adapter_available: boolean; updated_at?: string | null };
+type ProviderRecord = { provider: "sms.ir" | "zarinpal" | "openai"; credentials_saved: boolean; masked_metadata: Record<string, string>; enabled: boolean; adapter_available: boolean; updated_at?: string | null };
 
 function ProviderCredentialDialog({ provider, busy, onClose, onSave }: { provider: ProviderRecord["provider"]; busy: boolean; onClose: () => void; onSave: (credentials: Record<string, string>, reason: string) => void }) {
   const [key, setKey] = useState("");
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
-  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); onSave({ [key]: value }, reason); }}><div className="modal-head"><div><span className="eyebrow">SECRET STORAGE</span><h2>Rotate {provider} credentials</h2></div><button className="icon-button" type="button" title="Close" onClick={onClose}><X size={17} /></button></div><div className="notice notice-warning">Credentials are encrypted at rest. Rotation disables the provider until it is explicitly enabled again.</div><label className="field"><span>Credential name</span><input value={key} onChange={(e) => setKey(e.target.value)} pattern="[A-Za-z][A-Za-z0-9_]{0,39}" required /></label><label className="field"><span>New secret</span><input type="password" value={value} onChange={(e) => setValue(e.target.value)} minLength={1} maxLength={2048} autoComplete="new-password" required /></label><label className="field"><span>Reason (required)</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} minLength={8} maxLength={500} required rows={2} /></label><div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Encrypting…" : "Save encrypted secret"}</button></div></form></div>;
+  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); onSave({ [key]: value }, reason); }}><div className="modal-head"><div><span className="eyebrow">SECRET STORAGE</span><h2>Rotate {provider} credentials</h2></div><button className="icon-button" type="button" title="Close" onClick={onClose}><X size={17} /></button></div><div className="notice notice-warning">Credentials are encrypted at rest. Rotation disables the provider until it is explicitly enabled again.</div><label className="field"><span>Credential name</span><input value={key} placeholder={provider === "openai" ? "api_key" : ""} onChange={(e) => setKey(e.target.value)} pattern="[A-Za-z][A-Za-z0-9_]{0,39}" required /></label><label className="field"><span>New secret</span><input type="password" value={value} onChange={(e) => setValue(e.target.value)} minLength={1} maxLength={2048} autoComplete="new-password" required /></label><label className="field"><span>Reason (required)</span><textarea value={reason} onChange={(e) => setReason(e.target.value)} minLength={8} maxLength={500} required rows={2} /></label><div className="modal-actions"><button className="secondary-button" type="button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Encrypting…" : "Save encrypted secret"}</button></div></form></div>;
+}
+
+function AiDiagnosisPanel() {
+  const [issue, setIssue] = useState("");
+  const [model, setModel] = useState<"gpt-6-luna" | "gpt-6.2-sol">("gpt-6-luna");
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function diagnose() {
+    setBusy(true); setAnswer("");
+    try {
+      const data = await adminApi<{ answer: string }>("/ai/diagnose", {
+        method: "POST", body: jsonBody({ issue, model, paths: [] }),
+      });
+      setAnswer(data.answer);
+    } catch (error) { setAnswer(error instanceof Error ? error.message : "AI diagnosis failed."); }
+    finally { setBusy(false); }
+  }
+  return <section className="section-panel">
+    <h2>AI troubleshooting</h2>
+    <p>Enter an anonymized connection issue. The AI explains possible causes; it cannot change routes.</p>
+    <label className="field"><span>Model</span><select value={model} onChange={(event) => setModel(event.target.value as typeof model)}>
+      <option value="gpt-6-luna">Luna</option><option value="gpt-6.2-sol">Sol</option>
+    </select></label>
+    <label className="field"><span>Issue (no IPs, credentials or personal information)</span>
+      <textarea value={issue} onChange={(event) => setIssue(event.target.value)} maxLength={1000} rows={3} />
+    </label>
+    <button className="primary-button" disabled={busy || issue.trim().length < 5} onClick={() => void diagnose()}>
+      {busy ? "Analyzing…" : "Analyze"}
+    </button>
+    {answer && <p role="status" style={{ whiteSpace: "pre-wrap" }}>{answer}</p>}
+  </section>;
 }
 
 function ProvidersPage({ refresh, admin, onAction, onRefresh }: { refresh: number; admin: Admin; onAction: (action: ActionDialogState) => void; onRefresh: (message: string) => void }) {
@@ -1223,7 +1255,7 @@ function ProvidersPage({ refresh, admin, onAction, onRefresh }: { refresh: numbe
   return <>
     <PageHeading eyebrow="SECURITY / INTEGRATIONS" title="Integrations" description="Encrypted provider credentials and explicit fail-closed activation." />
     <div className="notice notice-warning"><Shield size={16} /> Secret rotation disables the provider until a superadmin enables it after review.</div>
-    <div className="provider-grid">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : (result.data || []).map((provider) => <section className="section-panel provider-panel" key={provider.provider}><div className="provider-head"><span className="provider-symbol">{provider.provider === "sms.ir" ? "SMS" : "Z"}</span><div><h2>{provider.provider}</h2><small>{provider.credentials_saved ? "Credential metadata stored" : "No credentials stored"}</small></div><StatusBadge value={provider.adapter_available ? "available" : "not connected"} /></div><div className="provider-meta"><span><small>Adapter</small>{provider.adapter_available ? "Available" : "Not implemented"}</span><span><small>Enabled</small>{provider.enabled ? "Yes" : "No"}</span><span><small>Last updated</small>{formatDate(provider.updated_at)}</span></div>{Object.entries(provider.masked_metadata).map(([name, mask]) => <div className="secret-row" key={name}><span>{name}</span><code>{mask}</code></div>)}{admin.role === "superadmin" && <><button className="secondary-button" onClick={() => setEditing(provider.provider)}><Shield size={15} /> Rotate secret</button>{provider.adapter_available && provider.credentials_saved && <button className="secondary-button" disabled={busy} onClick={() => void toggle(provider)}>{provider.enabled ? "Disable provider" : "Enable provider"}</button>}</>}</section>)}</div>
+    <div className="provider-grid">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : (result.data || []).map((provider) => <section className="section-panel provider-panel" key={provider.provider}><div className="provider-head"><span className="provider-symbol">{provider.provider === "sms.ir" ? "SMS" : provider.provider === "openai" ? "AI" : "Z"}</span><div><h2>{provider.provider}</h2><small>{provider.credentials_saved ? "Credential metadata stored" : "No credentials stored"}</small></div><StatusBadge value={provider.adapter_available ? "available" : "not connected"} /></div><div className="provider-meta"><span><small>Adapter</small>{provider.adapter_available ? "Available" : "Not implemented"}</span><span><small>Enabled</small>{provider.enabled ? "Yes" : "No"}</span><span><small>Last updated</small>{formatDate(provider.updated_at)}</span></div>{Object.entries(provider.masked_metadata).map(([name, mask]) => <div className="secret-row" key={name}><span>{name}</span><code>{mask}</code></div>)}{admin.role === "superadmin" && <><button className="secondary-button" onClick={() => setEditing(provider.provider)}><Shield size={15} /> Rotate secret</button>{provider.adapter_available && provider.credentials_saved && <button className="secondary-button" disabled={busy} onClick={() => void toggle(provider)}>{provider.enabled ? "Disable provider" : "Enable provider"}</button>}</>}</section>)}</div>
     {editing && <ProviderCredentialDialog provider={editing} busy={busy} onClose={() => setEditing(null)} onSave={save} />}
   </>;
 }

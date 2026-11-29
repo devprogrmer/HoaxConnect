@@ -43,6 +43,8 @@ export async function buildApp() {
           "req.body.flow_token",
           "req.body.nonce",
           "req.body.signature",
+          "req.body.credentials",
+          "req.headers.x-api-key",
           "res.headers.set-cookie"
         ],
         censor: "[REDACTED]"
