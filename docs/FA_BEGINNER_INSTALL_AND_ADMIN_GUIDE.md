@@ -11,7 +11,7 @@
 ## 1. چیزی که لازم دارید
 
 - یک سرور کنترل با Ubuntu 22.04 یا 24.04، دامنه، پورت TCP 80 و 443؛
-- حداقل یک سرور ایران و یک سرور ترکیه با Ubuntu 22.04/24.04 یا Debian 12؛
+- حداقل یک سرور ایران و یک سرور خروجی در هر کشور دلخواه با Ubuntu 22.04/24.04 یا Debian 12؛
 - برای Multi-entry واقعی، دو یا چند سرور ایران با مسیرهای اینترنت متفاوت؛
 - دسترسی root به سرورها و دسترسی به DNS دامنه؛
 - پورت UDP انتخاب‌شده روی Firewall شرکت میزبان و خود سرور ترکیه؛
@@ -24,8 +24,8 @@
 | کنترل | `api.example.com` | TCP 80/443 | — | — |
 | ایران ۱ | `ir-1` | `IR1_IP:51820` | `10.88.1.0/24` | 51820 |
 | ایران ۲ | `ir-2` | `IR2_IP:51820` | `10.88.2.0/24` | 51820 |
-| ترکیه | `tr-1` | `TR_IP:51820` | `10.88.10.0/24` | 51820 |
-| لینک Route Group | `iran-to-turkey` | `TR_IP:51830` | `10.253.17.0/24` | 51830 |
+| خروجی آلمان | `de-1` | `DE_IP:51820` | `10.88.10.0/24` | 51820 |
+| لینک Route Group | `iran-to-germany` | `DE_IP:51830` | `10.253.17.0/24` | 51830 |
 
 هیچ‌کدام از این شبکه‌ها نباید با LAN، Docker، شبکهٔ سرویس فعلی یا یکدیگر
 هم‌پوشانی داشته باشند.
@@ -90,8 +90,8 @@ Nginx در مسیر `/admin/` منتشر کنید. از اجرای پنل Develo
 
 در **Network → VPN nodes → Register node** این فیلدها را پر کنید:
 
-- **Display name:** مانند `Iran 1` یا `Turkey 1`؛
-- **Country code:** برای ایران `IR` و برای ترکیه `TR`؛
+- **Display name:** مانند `Iran 1`، `Germany 1` یا `Netherlands 1`؛
+- **Country code:** برای ایران `IR` و برای خروجی‌ها مانند `TR`، `DE`، `NL` یا `SE`؛
 - **Region/City:** نام منطقه و شهر؛
 - **Hostname:** نام یکتا مثل `ir-1.example.internal`؛
 - **Public endpoint:** IP عمومی و پورت، مانند `203.0.113.10:51820`؛
@@ -175,7 +175,7 @@ Volume هستند. حذف Volume یعنی نیاز به لغو Credential و Enr
 در Firewall شرکت میزبان و Firewall سیستم:
 
 - روی هر Node، UDP پورت `51820` را باز کنید؛
-- روی ترکیه، UDP پورت Route Group مثل `51830` را نیز باز کنید؛
+- روی سرور خروجی، UDP پورت Route Group مثل `51830` را نیز باز کنید؛
 - TCP 22 را فقط برای IP مدیریتی خودتان باز نگه دارید؛
 - Backend فقط به TCP 443 نیاز دارد؛ PostgreSQL نباید عمومی شود.
 
@@ -200,15 +200,15 @@ docker compose -f /opt/HoaxConnect/deploy/vpn-node.compose.yml \
   logs --tail 100 vpn-agent
 ```
 
-Online فقط یعنی Agent با Backend ارتباط دارد؛ هنوز کیفیت مسیر ایران تا ترکیه
+Online فقط یعنی Agent با Backend ارتباط دارد؛ هنوز کیفیت مسیر ایران تا خروجی
 را ثابت نمی‌کند.
 
-## 8. ساخت تونل ایران به ترکیه
+## 8. ساخت تونل ایران به خروجی دلخواه
 
 پس از Online شدن همهٔ Nodeها وارد **Network → Route groups → Add group** شوید:
 
-1. نامی مثل `Iran entries → Turkey 1` وارد کنید؛
-2. Turkey gateway را انتخاب کنید؛
+1. نامی مثل `Iran entries → Germany 1` وارد کنید؛
+2. Egress gateway را از هر کشور غیرایرانی انتخاب کنید؛
 3. سرورهای ایران را به ترتیب اولویت انتخاب کنید؛
 4. یک `/24` خصوصی یکتا مثل `10.253.17.0/24` وارد کنید؛
 5. UDP link port ترکیه، مثلاً `51830` را وارد کنید؛
@@ -220,7 +220,7 @@ Online فقط یعنی Agent با Backend ارتباط دارد؛ هنوز کی�
 2. **Stage:** رابط‌های WireGuard لینک ساخته می‌شوند، اما هنوز ترافیک کاربران
    Route نمی‌شود؛
 3. دوباره **Check health:** باید Fresh handshake و `transport_ready` ببینید؛
-4. **Activate:** Policy route، مسیر برگشت، Forwarding و NAT ترکیه فعال می‌شود؛
+4. **Activate:** Policy route، مسیر برگشت، Forwarding و NAT خروجی فعال می‌شود؛
 5. برای توقف امن، **Disable** را بزنید؛ Agentها Route، NAT و Interfaceهای متعلق
    به آن گروه را جمع می‌کنند.
 
@@ -234,9 +234,14 @@ Online فقط یعنی Agent با Backend ارتباط دارد؛ هنوز کی�
 درخواست می‌کند. مسیرها گرم نگه داشته می‌شوند و کنترل کیفیت بر اساس RTT، Loss،
 Jitter و تازگی Probe انجام می‌شود.
 
-نکتهٔ مهم: Route Group فعلی لینک مستقیم `Iran → Turkey` را مدیریت می‌کند.
-توپولوژی Relay صریح `Iran 1 → Iran 2 → Turkey` با Route Group مستقیم یکی نیست.
-قبل از ادعای Failover بدون قطع Session باید آن را با دو ایران واقعی، یک ترکیه
+هر Route Group چند ورودی ایران را به یک خروجی مشخص وصل می‌کند. می‌توانید هم‌زمان
+گروه‌های جدا برای ترکیه، آلمان، هلند و چند خروجی در یک کشور بسازید. کلاینت فقط
+خروجی‌های سالمی را نشان می‌دهد که Route Group فعال دارند و هنگام اتصال، کشور و
+Region انتخابی را به Backend می‌فرستد. Backend میان چند Gateway هم‌کشور، گزینهٔ
+کم‌بارتر و دارای ظرفیت را انتخاب می‌کند.
+
+توپولوژی Relay صریح `Iran 1 → Iran 2 → Egress` با Route Group مستقیم یکی نیست.
+قبل از ادعای Failover بدون قطع Session باید آن را با دو ایران واقعی، یک خروجی
 و کلاینت Windows آزمایش کنید.
 
 ## 10. معنی تب‌های پنل
@@ -280,10 +285,10 @@ Jitter و تازگی Probe انجام می‌شود.
 - **Token invalid/expired:** از پنل توکن تازه بسازید؛ توکن قبلی قابل استفاده نیست.
 - **Preflight inventory incomplete:** CIDR/Port خالی، Node آفلاین یا Endpoint اشتباه است.
 - **Key exchange incomplete:** Agentها هنوز Poll نکرده‌اند؛ Logها و Volume state را چک کنید.
-- **Handshake missing:** UDP ترکیه بسته، IP/Port اشتباه یا Forwarding غیرفعال است.
+- **Handshake missing:** UDP خروجی بسته، IP/Port اشتباه یا Forwarding غیرفعال است.
 - **Activate غیرفعال:** بعد از Stage دوباره Check health بزنید؛ همهٔ اعضا باید Fresh باشند.
 - **تداخل شبکه:** برای هر Node و Route Group CIDR کاملاً مجزا انتخاب کنید.
-- **اتصال هست ولی اینترنت نیست:** `ip_forward`، egress interface و NAT ترکیه را بررسی کنید.
+- **اتصال هست ولی اینترنت نیست:** `ip_forward`، egress interface و NAT خروجی را بررسی کنید.
 
 ## 13. نگهداری
 
@@ -306,7 +311,7 @@ sudo scripts/update.sh --source-ref NEW_COMMIT_SHA
 ## 14. ترتیب پیشنهادی برای اولین راه‌اندازی شما
 
 1. Control Plane و Superadmin؛
-2. یک Node ترکیه؛
+2. یک Node خروجی در کشور دلخواه؛
 3. یک Node ایران؛
 4. Route Group مستقیم و تست Windows؛
 5. افزودن ایران دوم؛

@@ -12,7 +12,7 @@ inventory is not uploaded to the control plane.
 
 The existing adaptive multipath transport sends normal traffic over the active
 path and temporarily replicates during startup or stale-path detection. The
-Turkey gateway and Windows client deduplicate authenticated frames.
+The selected egress gateway and Windows client deduplicate authenticated frames.
 
 Executable classification is only a policy default. Claims about a particular
 game or ISP require the existing field-validation reports.

@@ -100,10 +100,12 @@ test("VPN API validates and requests two independent Iran entry paths", async ()
       path("iran-b", "198.51.100.21:51820", "10.89.0.2")],
       lease_expires_at: "2030-01-01T00:05:00.000Z" };
   } });
-  const result = await api.authorizeMulti({ clientPublicKey: CLIENT_KEY, pathCount: 2 });
+  const result = await api.authorizeMulti({ clientPublicKey: CLIENT_KEY, pathCount: 2,
+    countryCode: "DE", region: "Frankfurt" });
   assert.equal(result.paths.length, 2);
   assert.deepEqual(requests, [{ pathname: "/api/v1/vpn/authorize-multi",
-    payload: { client_public_key: CLIENT_KEY, path_count: 2 } }]);
+    payload: { client_public_key: CLIENT_KEY, path_count: 2,
+      country_code: "DE", region: "Frankfurt" } }]);
 });
 
 test("VPN API lists validated live Backend nodes", async () => {

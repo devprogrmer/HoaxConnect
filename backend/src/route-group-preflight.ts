@@ -34,8 +34,10 @@ export function inspectRouteInventory(input: RouteInventory, now = Date.now()) {
   for (const id of ids) {
     const node = byId.get(id);
     if (!node) { findings.push({ node_id: id, code: "NODE_MISSING" }); continue; }
-    const expected = id === input.gateway_node_id ? "TR" : "IR";
-    if (node.country_code !== expected) findings.push({ node_id: id, code: "WRONG_COUNTRY" });
+    const countryValid = id === input.gateway_node_id
+      ? node.country_code !== "IR"
+      : node.country_code === "IR";
+    if (!countryValid) findings.push({ node_id: id, code: "WRONG_ROLE_COUNTRY" });
     if (!node.enabled || node.status !== "online" ||
         !node.last_seen_at || !Number.isFinite(new Date(node.last_seen_at).getTime()) ||
         now - new Date(node.last_seen_at).getTime() >= 90_000 ||

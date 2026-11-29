@@ -62,7 +62,7 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
   let token = "";
   let deviceId = "";
   const multiNodeIds: string[] = [];
-  let multiGroupId = "";
+  const multiGroupIds: string[] = [];
   const peerKey = `${"B".repeat(43)}=`;
   let desiredPeerKey = peerKey;
   const authorize = (payload: unknown = {
@@ -71,10 +71,12 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
     method: "POST", url: "/api/v1/vpn/authorize",
     headers: { authorization: `Bearer ${token}` }, payload,
   });
-  const authorizeMulti = (pathCount = 2) => app.inject({
+  const authorizeMulti = (pathCount = 2, countryCode?: string, region?: string) => app.inject({
     method: "POST", url: "/api/v1/vpn/authorize-multi",
     headers: { authorization: `Bearer ${token}` },
-    payload: { client_public_key: peerKey, path_count: pathCount },
+    payload: { client_public_key: peerKey, path_count: pathCount,
+      ...(countryCode ? { country_code: countryCode } : {}),
+      ...(region ? { region } : {}) },
   });
 
   try {
@@ -259,8 +261,8 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
       ));
     });
 
-    await t.test("atomically authorizes independent Iran entries from one active Turkey route group", async () => {
-      for (const [index, country] of ["TR", "IR", "IR"].entries()) {
+    await t.test("selects a requested non-Iran egress for independent Iran entries", async () => {
+      for (const [index, country] of ["DE", "IR", "IR"].entries()) {
         const inserted = await pool.query<{ id: string }>(`INSERT INTO vpn_nodes
           (name,country_code,region,hostname,public_endpoint,public_key,status,
            capacity_peers,current_peers,enabled,last_seen_at,tunnel_cidr,listen_port,dns_servers,egress_interface)
@@ -275,7 +277,8 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
         (name,gateway_node_id,enabled,phase,link_cidr,link_port,staged_at,activated_at)
         VALUES ($1,$2,true,'active','10.253.91.0/24',51920,now(),now()) RETURNING id`,
         [`multi-${suffix}`, multiNodeIds[0]]);
-      multiGroupId = group.rows[0]!.id;
+      const multiGroupId = group.rows[0]!.id;
+      multiGroupIds.push(multiGroupId);
       for (const [index, nodeId] of multiNodeIds.slice(1).entries()) {
         await pool.query(`INSERT INTO vpn_route_group_entries(group_id,entry_node_id,priority)
           VALUES ($1,$2,$3)`, [multiGroupId, nodeId, index + 1]);
@@ -283,11 +286,43 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
       for (const nodeId of multiNodeIds) await pool.query(`INSERT INTO vpn_route_group_reports
         (group_id,node_id,config_version,healthy,detail) VALUES ($1,$2,1,true,'integration-ok')`,
         [multiGroupId, nodeId]);
-      const response = await authorizeMulti(2);
+
+      await pool.query("UPDATE vpn_nodes SET load_percent=80,current_peers=80 WHERE id=$1", [multiNodeIds[0]]);
+      const preferredIds: string[] = [];
+      for (const [index, country] of ["DE", "IR", "IR"].entries()) {
+        const inserted = await pool.query<{ id: string }>(`INSERT INTO vpn_nodes
+          (name,country_code,region,hostname,public_endpoint,public_key,status,
+           capacity_peers,current_peers,load_percent,enabled,last_seen_at,tunnel_cidr,listen_port,dns_servers,egress_interface)
+          VALUES ($1,$2,'multi',$3,$4,$5,'online',100,0,5,true,now(),$6::cidr,51820,
+            ARRAY['1.1.1.1'::inet],'eth0') RETURNING id`,
+          [`preferred-${index}-${suffix}`, country, `preferred-${index}-${suffix}.example.test`,
+            `198.51.100.${40 + index}:51820`, Buffer.alloc(32, 80 + index).toString("base64"),
+            `10.${130 + index}.0.0/24`]);
+        preferredIds.push(inserted.rows[0]!.id); multiNodeIds.push(inserted.rows[0]!.id);
+      }
+      const preferredGroup = await pool.query<{ id: string }>(`INSERT INTO vpn_route_groups
+        (name,gateway_node_id,enabled,phase,link_cidr,link_port,staged_at,activated_at)
+        VALUES ($1,$2,true,'active','10.253.92.0/24',51930,now(),now()) RETURNING id`,
+        [`preferred-${suffix}`, preferredIds[0]]);
+      multiGroupIds.push(preferredGroup.rows[0]!.id);
+      for (const [index, nodeId] of preferredIds.slice(1).entries()) await pool.query(
+        `INSERT INTO vpn_route_group_entries(group_id,entry_node_id,priority) VALUES ($1,$2,$3)`,
+        [preferredGroup.rows[0]!.id, nodeId, index + 1]);
+      for (const nodeId of preferredIds) await pool.query(`INSERT INTO vpn_route_group_reports
+        (group_id,node_id,config_version,healthy,detail) VALUES ($1,$2,1,true,'integration-ok')`,
+        [preferredGroup.rows[0]!.id, nodeId]);
+      const visible = await app.inject({ method: "POST", url: "/api/v1/vpn/nodes",
+        headers: { authorization: `Bearer ${token}` }, payload: {} });
+      assert.equal(visible.statusCode, 200, visible.body);
+      assert.deepEqual(visible.json().data.nodes.map((node: any) => node.id),
+        [ids.node, preferredIds[0], multiNodeIds[0]]);
+      const wrongCountry = await authorizeMulti(2, "NL");
+      assert.equal(wrongCountry.statusCode, 503, wrongCountry.body);
+      const response = await authorizeMulti(2, "DE", "multi");
       assert.equal(response.statusCode, 200, response.body);
       const data = response.json().data;
       assert.equal(data.paths.length, 2);
-      assert.deepEqual(data.paths.map((item: any) => item.node.id), multiNodeIds.slice(1));
+      assert.deepEqual(data.paths.map((item: any) => item.node.id), preferredIds.slice(1));
       assert.equal(new Set(data.paths.map((item: any) => item.client.assigned_ip)).size, 1);
       assert.equal(new Set(data.paths.map((item: any) => item.node.public_key)).size, 1);
       assert.match(data.multipath.key, /^[A-Za-z0-9+/]{43}=$/);
@@ -295,7 +330,7 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
         FROM vpn_sessions WHERE connection_group_id = $1`, [data.connection_group_id]);
       assert.equal(rows.rowCount, 1);
       assert.ok(rows.rows.every((row: any) => row.status === "provisioning"));
-      assert.equal(rows.rows[0].vpn_node_id, multiNodeIds[0]);
+      assert.equal(rows.rows[0].vpn_node_id, preferredIds[0]);
       assert.equal(rows.rows[0].key_length, 32);
       assert.equal((await authorizeMulti(5)).json().error.code, "VPN_MULTI_ENTRY_UNAVAILABLE");
     });
@@ -354,7 +389,7 @@ test("per-device VPN authorization enforces entitlement and revocation", { skip:
   } finally {
     await app.close();
     if (ids.user) await pool.query("DELETE FROM users WHERE id = $1", [ids.user]);
-    if (multiGroupId) await pool.query("DELETE FROM vpn_route_groups WHERE id = $1", [multiGroupId]);
+    if (multiGroupIds.length) await pool.query("DELETE FROM vpn_route_groups WHERE id = ANY($1::uuid[])", [multiGroupIds]);
     if (multiNodeIds.length) await pool.query("DELETE FROM vpn_nodes WHERE id = ANY($1::uuid[])", [multiNodeIds]);
     if (ids.admin) await pool.query("DELETE FROM admin_accounts WHERE id = $1", [ids.admin]);
     if (ids.node) await pool.query("DELETE FROM vpn_nodes WHERE id = $1", [ids.node]);

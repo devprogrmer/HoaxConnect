@@ -254,7 +254,7 @@ export async function authorizeVpnSession(
 export async function authorizeVpnMultiSession(
   client: PoolClient,
   auth: AuthIdentity,
-  input: { clientPublicKey: string; pathCount: number },
+  input: { clientPublicKey: string; pathCount: number; countryCode?: string; region?: string },
 ): Promise<VpnMultiAuthorization> {
   const account = await client.query(`SELECT id FROM users
     WHERE id = $1 AND status = 'active' AND deleted_at IS NULL FOR UPDATE`, [auth.userId]);
@@ -292,7 +292,11 @@ export async function authorizeVpnMultiSession(
     gateway_dns_servers: string[]; gateway_config_version: string; relay_port: number }>(
     `WITH chosen_group AS (
        SELECT g.id FROM vpn_route_groups g
+       JOIN vpn_nodes preferred_gateway ON preferred_gateway.id = g.gateway_node_id
        WHERE g.enabled = true AND g.phase = 'active'
+         AND preferred_gateway.country_code <> 'IR'
+         AND ($2::text IS NULL OR preferred_gateway.country_code = $2)
+         AND ($3::text IS NULL OR preferred_gateway.region = $3)
          AND (SELECT count(*) FROM vpn_route_group_entries eligible
            JOIN vpn_nodes candidate ON candidate.id = eligible.entry_node_id
            WHERE eligible.group_id = g.id AND candidate.enabled = true
@@ -303,7 +307,8 @@ export async function authorizeVpnMultiSession(
            AND r.config_version = g.config_version AND r.healthy = true
            AND r.reported_at > now() - interval '90 seconds') =
            (SELECT count(*) + 1 FROM vpn_route_group_entries members WHERE members.group_id = g.id)
-       ORDER BY g.updated_at DESC LIMIT 1
+       ORDER BY preferred_gateway.load_percent, preferred_gateway.current_peers,
+         g.updated_at DESC LIMIT 1
      )
      SELECT n.id,n.public_endpoint,n.public_key,n.tunnel_cidr::text,
        ARRAY(SELECT host(value) FROM unnest(n.dns_servers) AS value) AS dns_servers,
@@ -325,7 +330,8 @@ export async function authorizeVpnMultiSession(
        AND gateway.tunnel_cidr IS NOT NULL AND gateway.listen_port IS NOT NULL
        AND g.link_port < 65535
      ORDER BY e.priority, n.load_percent, n.current_peers
-     LIMIT $1 FOR UPDATE OF n SKIP LOCKED`, [input.pathCount]);
+     LIMIT $1 FOR UPDATE OF n SKIP LOCKED`,
+    [input.pathCount, input.countryCode ?? null, input.region ?? null]);
   if (candidates.rowCount !== input.pathCount ||
       new Set(candidates.rows.map((row) => row.route_group_id)).size !== 1) {
     throw new ApiError(503, "VPN_MULTI_ENTRY_UNAVAILABLE",
@@ -342,7 +348,7 @@ export async function authorizeVpnMultiSession(
          AND s.assigned_ip = network($1::cidr)::inet + candidate.host_index::bigint
          AND s.status IN ${liveStatuses} AND s.lease_expires_at > now())
        ORDER BY candidate.host_index LIMIT 1`, [gateway.gateway_tunnel_cidr, gateway.gateway_id]);
-  if (!address.rows[0]) throw new ApiError(503, "VPN_ADDRESS_POOL_EXHAUSTED", "The Turkey gateway address pool is exhausted.");
+  if (!address.rows[0]) throw new ApiError(503, "VPN_ADDRESS_POOL_EXHAUSTED", "The egress gateway address pool is exhausted.");
   const peer = await client.query<{ id: string }>(`INSERT INTO vpn_peers
       (user_id,device_id,subscription_id,vpn_node_id,public_key,assigned_ip,status,config_version)
       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7) RETURNING id`,
