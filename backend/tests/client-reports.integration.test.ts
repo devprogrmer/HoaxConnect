@@ -43,6 +43,7 @@ test("client device reporting against isolated PostgreSQL", { skip: !databaseUrl
   const app = await buildApp();
   const userDataPath = mkdtempSync(join(tmpdir(), "hc-report-test-"));
   const userIds: string[] = [];
+  const betaCampaignIds: string[] = [];
   const adminIds: string[] = [];
   const cookies: Record<string, string> = {};
   const password = "Device-Reporting-Test-Password-123!";
@@ -129,6 +130,31 @@ test("client device reporting against isolated PostgreSQL", { skip: !databaseUrl
       assert.equal(device.presence, "online");
       assert.equal(device.hardware.hwid_sha256, shared.hardware.hwid_sha256);
       assert.deepEqual(device.applications, shared.applications);
+    });
+    await t.test("running beta members receive one durable daily check-in", async () => {
+      const campaign = await pool.query(
+        `INSERT INTO beta_campaigns
+           (name, status, target_users, duration_days, starts_at, ends_at)
+         VALUES ($1, 'running', 10, 7, now() - interval '1 hour', now() + interval '7 days')
+         RETURNING id`,
+        [`report-beta-${randomUUID()}`],
+      );
+      const campaignId = campaign.rows[0].id;
+      betaCampaignIds.push(campaignId);
+      await pool.query(
+        "INSERT INTO beta_campaign_members (campaign_id, user_id) VALUES ($1, $2)",
+        [campaignId, state.user.id],
+      );
+      assert.equal((await report(blank)).statusCode, 200);
+      assert.equal((await report(blank)).statusCode, 200);
+      const checkin = await pool.query(
+        `SELECT device_id, report_count FROM beta_daily_checkins
+         WHERE campaign_id = $1 AND user_id = $2`,
+        [campaignId, state.user.id],
+      );
+      assert.equal(checkin.rowCount, 1);
+      assert.equal(checkin.rows[0].device_id, deviceId);
+      assert.equal(checkin.rows[0].report_count, 2);
     });
     await t.test("shared-address reporting does not stop after ten active clients worth of heartbeats", async () => {
       for (let index = 0; index < 22; index += 1) {
@@ -227,6 +253,7 @@ test("client device reporting against isolated PostgreSQL", { skip: !databaseUrl
     });
   } finally {
     await app.close();
+    await pool.query("DELETE FROM beta_campaigns WHERE id = ANY($1::uuid[])", [betaCampaignIds]);
     await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [userIds]);
     await pool.query("DELETE FROM admin_accounts WHERE id = ANY($1::uuid[])", [adminIds]);
     await pool.end();

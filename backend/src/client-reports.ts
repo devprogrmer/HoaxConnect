@@ -61,6 +61,23 @@ export async function registerClientReportRoutes(app: FastifyInstance): Promise<
         auth.authVersion],
     );
     if (!result.rowCount) throw new ApiError(401, "SESSION_INVALID", "The session is no longer active.");
+    if (input.app_state === "running") {
+      await pool.query(
+        `INSERT INTO beta_daily_checkins
+           (campaign_id, user_id, device_id, checkin_day)
+         SELECT c.id, m.user_id, $2, current_date
+         FROM beta_campaigns c
+         JOIN beta_campaign_members m ON m.campaign_id = c.id
+         WHERE m.user_id = $1 AND m.withdrawn_at IS NULL
+           AND c.status = 'running'
+           AND now() >= c.starts_at AND now() < c.ends_at
+         ON CONFLICT (campaign_id, user_id, checkin_day) DO UPDATE SET
+           device_id = EXCLUDED.device_id,
+           last_seen_at = now(),
+           report_count = beta_daily_checkins.report_count + 1`,
+        [auth.userId, auth.deviceId],
+      );
+    }
     return { data: { received_at: result.rows[0].received_at } };
   });
 

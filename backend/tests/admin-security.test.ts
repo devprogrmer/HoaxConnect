@@ -22,17 +22,17 @@ test("Admin roles follow the Stage 2D least-privilege matrix", () => {
       "plans.write", "subscriptions.read", "subscriptions.write",
       "subscriptions.traffic", "nodes.read", "nodes.write", "payments.read",
       "sms.status.read", "audit.read", "providers.status.read",
-      "telemetry.read",
+      "telemetry.read", "beta.read", "beta.manage",
     ],
     support: [
       "dashboard.read", "users.read", "users.detail", "users.recover",
       "devices.read", "devices.revoke", "sessions.read", "sessions.revoke",
-      "subscriptions.read", "payments.read",
+      "subscriptions.read", "payments.read", "beta.read",
     ],
     read_only: [
       "dashboard.read", "users.read", "users.detail", "devices.read",
       "sessions.read", "plans.read", "subscriptions.read", "nodes.read",
-      "payments.read", "providers.status.read", "sms.status.read",
+      "payments.read", "providers.status.read", "sms.status.read", "beta.read",
     ],
   } as const;
 
