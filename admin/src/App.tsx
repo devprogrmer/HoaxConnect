@@ -27,7 +27,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 import { adminApi, jsonBody } from "./api";
 
@@ -987,11 +987,41 @@ function PaymentsPage({ refresh }: { refresh: number }) {
 
 function SecurityPage({ refresh, admin }: { refresh: number; admin: Admin }) {
   const [tab, setTab] = useState<"audit" | "logins">("audit");
+  const [emergencyReason, setEmergencyReason] = useState("");
+  const [emergencyConfirmation, setEmergencyConfirmation] = useState("");
+  const [emergencyState, setEmergencyState] = useState("");
+  const [emergencyBusy, setEmergencyBusy] = useState(false);
   const sensitive = admin.role === "superadmin";
   const path = tab === "logins" && sensitive ? "/security/logins?page=1&pageSize=50" : "/audit?page=1&pageSize=50";
   const result = useResource<{ items: Array<Record<string, string | null>>; page: number; page_size: number }>(path, refresh);
+  async function stopAllTraffic(event: FormEvent) {
+    event.preventDefault();
+    setEmergencyBusy(true);
+    setEmergencyState("");
+    try {
+      const stopped = await adminApi<{ route_groups_disabled: number; sessions_revoked: number }>(
+        "/operations/emergency-stop",
+        { method: "POST", body: jsonBody({ confirmation: emergencyConfirmation, reason: emergencyReason }) },
+      );
+      setEmergencyState(`Emergency stop completed: ${stopped.route_groups_disabled} route groups disabled and ${stopped.sessions_revoked} sessions revoked.`);
+      setEmergencyReason("");
+      setEmergencyConfirmation("");
+    } catch (error) {
+      setEmergencyState(error instanceof Error ? error.message : "Emergency stop failed.");
+    } finally {
+      setEmergencyBusy(false);
+    }
+  }
   return <>
     <PageHeading eyebrow="SECURITY / OVERSIGHT" title="Audit & access" description="Administrative changes include the actor, reason and request reference." />
+    {sensitive && <form className="section-panel" onSubmit={stopAllTraffic}>
+      <div className="section-title"><div><span className="eyebrow">INCIDENT RESPONSE</span><h2>Emergency VPN stop</h2></div></div>
+      <div className="notice notice-warning">This disables every staged or active route group and revokes every live VPN session in one audited transaction.</div>
+      <label className="field"><span>Incident reason</span><textarea value={emergencyReason} onChange={(event) => setEmergencyReason(event.target.value)} minLength={8} maxLength={500} required rows={2} /></label>
+      <label className="field"><span>Type STOP_ALL_VPN_TRAFFIC to confirm</span><input value={emergencyConfirmation} onChange={(event) => setEmergencyConfirmation(event.target.value)} required /></label>
+      <button className="danger-button" disabled={emergencyBusy || emergencyConfirmation !== "STOP_ALL_VPN_TRAFFIC"}>{emergencyBusy ? "Stopping…" : "Stop all VPN traffic"}</button>
+      {emergencyState && <p className="muted">{emergencyState}</p>}
+    </form>}
     <div className="tab-strip" role="tablist"><button role="tab" aria-selected={tab === "audit"} className={tab === "audit" ? "selected" : ""} onClick={() => setTab("audit")}>Audit trail</button>{sensitive && <button role="tab" aria-selected={tab === "logins"} className={tab === "logins" ? "selected" : ""} onClick={() => setTab("logins")}>Admin sign-ins</button>}</div>
     <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.items.length ? tab === "audit" ? <DataTable headers={["When", "Operator", "Role", "Action", "Target", "Reason", "Request"]}>{result.data.items.map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.admin_email}</td><td><StatusBadge value={entry.admin_role} /></td><td><strong>{entry.action}</strong></td><td>{entry.resource_type}<small>{entry.resource_id}</small></td><td className="reason-cell">{entry.reason || "—"}</td><td><code>{entry.request_id}</code></td></tr>)}</DataTable> : <DataTable headers={["When", "Email", "Outcome", "Request"]}>{result.data.items.map((entry) => <tr key={entry.id}><td>{formatDate(entry.created_at)}</td><td>{entry.email_normalized}</td><td><StatusBadge value={entry.outcome} /></td><td><code>{entry.request_id}</code></td></tr>)}</DataTable> : <EmptyState title={tab === "audit" ? "No audit entries" : "No sign-in events"} detail="Recorded events will appear here." />}</section>
   </>;

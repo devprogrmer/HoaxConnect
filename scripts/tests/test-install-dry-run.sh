@@ -301,7 +301,7 @@ test_source_export_uses_git_archive_contract() {
     hc_test_fail "installer does not use immutable release paths"
 }
 
-test_unavailable_components_are_reported() {
+test_component_availability_is_reported() {
   hc_install_test_setup
 
   local output
@@ -309,7 +309,7 @@ test_unavailable_components_are_reported() {
 
   hc_assert_contains \
     "$output" \
-    "Admin panel: unavailable"
+    "Admin panel: available"
 
   hc_assert_contains \
     "$output" \
@@ -383,7 +383,7 @@ main() {
     test_admin_origin_defaults_to_domain_https
     test_existing_secrets_are_not_changed_or_logged
     test_source_export_uses_git_archive_contract
-    test_unavailable_components_are_reported
+    test_component_availability_is_reported
     test_test_overrides_require_test_mode
   )
 

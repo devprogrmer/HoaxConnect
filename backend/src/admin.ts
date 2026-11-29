@@ -2316,6 +2316,61 @@ async function listAdminSessions(
   return { data: result.rows };
 }
 
+const emergencyStopSchema = z.object({
+  confirmation: z.literal("STOP_ALL_VPN_TRAFFIC"),
+  reason: reasonSchema,
+}).strict();
+
+async function emergencyStop(
+  request: FastifyRequest,
+  admin: AdminContext,
+) {
+  const input = emergencyStopSchema.parse(request.body);
+  const data = await auditedMutation(
+    request,
+    admin,
+    "operations.emergency_stop",
+    "vpn_control_plane",
+    null,
+    input.reason,
+    async (client) => {
+      const disabled = await client.query(
+        `UPDATE vpn_route_groups
+         SET phase = 'inactive', enabled = false,
+             failure_reason = 'Emergency stop by superadmin'
+         WHERE enabled = true OR phase IN ('staging', 'active')
+         RETURNING id`,
+      );
+      const sessions = await client.query<{ vpn_peer_id: string | null }>(
+        `UPDATE vpn_sessions
+         SET status = 'revoked', disconnected_at = COALESCE(disconnected_at, now()),
+             disconnect_reason = 'admin_emergency_stop'
+         WHERE status IN ('provisioning', 'active', 'disconnecting')
+         RETURNING vpn_peer_id`,
+      );
+      const peerIds = sessions.rows.flatMap((row) =>
+        row.vpn_peer_id ? [row.vpn_peer_id] : []
+      );
+      if (peerIds.length) {
+        await client.query(
+          `UPDATE vpn_peers
+           SET status = 'revoked', revoked_at = COALESCE(revoked_at, now()),
+               revoke_reason = 'admin_emergency_stop', updated_at = now()
+           WHERE id = ANY($1::uuid[]) AND status IN ('pending', 'active')`,
+          [peerIds],
+        );
+      }
+      return {
+        route_groups_disabled: disabled.rowCount ?? 0,
+        sessions_revoked: sessions.rowCount ?? 0,
+        peers_revoked: peerIds.length,
+      };
+    },
+    { confirmation: input.confirmation },
+  );
+  return { data };
+}
+
 export async function registerAdminRoutes(
   app: FastifyInstance,
 ): Promise<void> {
@@ -2470,6 +2525,15 @@ export async function registerAdminRoutes(
   app.get(
     "/api/v1/admin/alerts",
     adminHandler("dashboard.read", alerts),
+  );
+
+  app.post(
+    "/api/v1/admin/operations/emergency-stop",
+    adminHandler(
+      "operations.emergency",
+      async (request, _reply, admin) => emergencyStop(request, admin),
+      true,
+    ),
   );
 
   app.get(
