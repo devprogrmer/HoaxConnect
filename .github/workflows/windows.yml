@@ -35,6 +35,9 @@ jobs:
       - run: npm run test:vpn-ui
       - run: npm run test:i18n
       - run: npm run test:update-artifacts
+      - name: Test Authenticode enforcement policy
+        shell: powershell
+        run: ./scripts/test-windows-signature-policy.ps1
       - run: npm run build
 
       - name: Fetch pinned routing engine

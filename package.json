@@ -71,7 +71,12 @@
       ],
       "artifactName": "HoaxConnect-${version}-Setup.${ext}",
       "icon": "build/icon.ico",
-      "requestedExecutionLevel": "asInvoker"
+      "requestedExecutionLevel": "asInvoker",
+      "signtoolOptions": {
+        "publisherName": ["HoaxConnect"],
+        "signingHashAlgorithms": ["sha256"]
+      },
+      "verifyUpdateCodeSignature": true
     },
     "nsis": {
       "oneClick": false,
