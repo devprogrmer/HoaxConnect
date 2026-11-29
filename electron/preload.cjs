@@ -54,6 +54,25 @@ contextBridge.exposeInMainWorld(
           "auth:logout-all"
         );
       },
+
+      onPolicy(handler) {
+        const listener = (_event, error) => handler(error);
+        ipcRenderer.on("auth:policy", listener);
+        return () => ipcRenderer.removeListener("auth:policy", listener);
+      },
+    },
+
+    reporting: {
+      getSettings: () => ipcRenderer.invoke("reporting:get-settings"),
+      setPermissions: (permissions) => ipcRenderer.invoke("reporting:set-permissions", permissions),
+    },
+
+    payments: {
+      plans: () => ipcRenderer.invoke("payments:plans"),
+      checkout: (planId) => ipcRenderer.invoke("payments:checkout", { planId }),
+    },
+    catalog: {
+      games: () => ipcRenderer.invoke("catalog:games"),
     },
 
     apps: {
@@ -82,6 +101,21 @@ contextBridge.exposeInMainWorld(
           "split:save",
           state
         );
+      },
+    },
+
+    vpn: {
+      nodes() {
+        return ipcRenderer.invoke("vpn:nodes");
+      },
+      status() {
+        return ipcRenderer.invoke("vpn:status");
+      },
+      connect(location = {}) {
+        return ipcRenderer.invoke("vpn:connect", { location });
+      },
+      disconnect() {
+        return ipcRenderer.invoke("vpn:disconnect");
       },
     },
 
@@ -220,6 +254,15 @@ contextBridge.exposeInMainWorld(
         return ipcRenderer.invoke(
           "game:scan"
         );
+      },
+      fieldStart(input) {
+        return ipcRenderer.invoke("game:field-start", input);
+      },
+      fieldStatus() {
+        return ipcRenderer.invoke("game:field-status");
+      },
+      fieldFinish() {
+        return ipcRenderer.invoke("game:field-finish");
       },
     },
 

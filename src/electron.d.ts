@@ -53,6 +53,7 @@ declare global {
     protocol: "TCP" | "UDP";
     packets: number;
     source: string;
+
     score: number;
   }
 
@@ -123,6 +124,21 @@ declare global {
     };
   }
 
+  interface HoaxGameFieldRun {
+    id: string;
+    game: "pubg" | "warzone";
+    isp: { name: string; access: string };
+    startedAt: string;
+    endedAt: string | null;
+    samples: unknown[];
+    evaluation: null | { pass: boolean; gates: Record<string, boolean>; metrics: Record<string, number | boolean | null> };
+    evidenceHash?: string;
+  }
+
+  type HoaxGameFieldResponse =
+    | { ok: true; run?: HoaxGameFieldRun | null; report?: HoaxGameFieldRun; reportPath?: string }
+    | { ok: false; error: { code: string; message: string } };
+
   type HoaxUpdateStatus =
     | "idle"
     | "checking"
@@ -163,6 +179,8 @@ declare global {
 
     source: string;
 
+    launcherId?: string;
+
     running: boolean;
 
     icon:
@@ -193,6 +211,25 @@ declare global {
       | string
       | null;
   }
+
+  type HoaxVpnConnectionStatus =
+    | "idle"
+    | "connecting"
+    | "connected"
+    | "disconnecting"
+    | "error";
+
+  interface HoaxVpnConnectionState {
+    status: HoaxVpnConnectionStatus;
+    node: null | { id: string; endpoint: string; public_key: string };
+    paths?: Array<{ id: string; endpoint: string; public_key: string }>;
+    leaseExpiresAt: string | null;
+    error: null | { code: string; message: string };
+  }
+
+  type HoaxVpnResponse =
+    | { ok: true; state: HoaxVpnConnectionState }
+    | { ok: false; error: { code: string; message: string } };
 
   interface HoaxDoctorProcess {
     id: string;
@@ -497,7 +534,37 @@ declare global {
     | HoaxAuthSignOutSuccess
     | HoaxAuthFailure;
 
+  interface HoaxReportingPermissions { hardware: boolean; network: boolean; applications: boolean; }
+  type HoaxReportingResponse = { ok: true; permissions: HoaxReportingPermissions; lastSentAt: string | null } | HoaxAuthFailure;
+
   interface HoaxAPI {
+    catalog: {
+      games(): Promise<{
+        ok: boolean; stale?: boolean;
+        manifest?: { version: number; generated_at: string; entries: Array<Record<string, unknown>> };
+        error?: { code: string; message: string };
+      }>;
+    };
+    payments: {
+      plans(): Promise<{
+        ok: boolean;
+        plans?: Array<{
+          id: string; code: string; name: string; duration_days: number;
+          traffic_quota_bytes: string; device_limit: number;
+          concurrent_session_limit: number; price_minor: string; currency: string;
+          metadata: Record<string, unknown>;
+        }>;
+        error?: { code: string; message: string };
+      }>;
+      checkout(planId: string): Promise<{
+        ok: boolean; paymentId?: string; status?: string;
+        error?: { code: string; message: string };
+      }>;
+    };
+    reporting: {
+      getSettings(): Promise<HoaxReportingResponse>;
+      setPermissions(permissions: HoaxReportingPermissions): Promise<HoaxReportingResponse>;
+    };
     auth: {
       getState(): Promise<HoaxAuthResponse>;
       login(input: {
@@ -513,6 +580,7 @@ declare global {
       restore(): Promise<HoaxAuthResponse>;
       logout(): Promise<HoaxAuthSignOutResponse>;
       logoutAll(): Promise<HoaxAuthSignOutResponse>;
+      onPolicy(handler: (error: { code: "ACCOUNT_SUSPENDED" | "ACCOUNT_BANNED"; message: string }) => void): () => void;
     };
     isDesktop: boolean;
 
@@ -546,6 +614,30 @@ declare global {
         Promise<
           HoaxSplitTunnelState
         >;
+    };
+
+    vpn: {
+      nodes(): Promise<{
+        ok: boolean;
+        nodes?: Array<{
+          id: string;
+          name: string;
+          country_code: string;
+          region: string;
+          city: string | null;
+          capacity_peers: number;
+          current_peers: number;
+          load_percent: number;
+        }>;
+        error?: { code: string; message: string };
+      }>;
+      status(): Promise<HoaxVpnResponse>;
+      connect(location?: {
+        countryCode?: string;
+        region?: string;
+        pathCount?: number | "auto";
+      }): Promise<HoaxVpnResponse>;
+      disconnect(): Promise<HoaxVpnResponse>;
     };
 
     doctor: {
@@ -649,8 +741,10 @@ declare global {
     };
 
     game: {
-      scan():
-        Promise<HoaxGameScanResult>;
+      scan(): Promise<HoaxGameScanResult>;
+      fieldStart(input: { game: "pubg" | "warzone"; ispName: string; accessType: string }): Promise<HoaxGameFieldResponse>;
+      fieldStatus(): Promise<HoaxGameFieldResponse>;
+      fieldFinish(): Promise<HoaxGameFieldResponse>;
     };
 
     updater: {

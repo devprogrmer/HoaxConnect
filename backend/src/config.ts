@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { isIP } from "node:net";
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -77,6 +78,49 @@ const emailVerificationRequired = boolean(
 
 const emailProvider = process.env.EMAIL_PROVIDER?.trim() || "none";
 
+const paymentCallbackBaseUrl = process.env.PAYMENT_CALLBACK_BASE_URL?.trim() || "";
+if (paymentCallbackBaseUrl && !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]+)?$/.test(paymentCallbackBaseUrl)) {
+  throw new Error("PAYMENT_CALLBACK_BASE_URL must be an HTTPS origin without a path");
+}
+
+function origins(name: string): Set<string> {
+  return new Set(
+    (process.env[name] || "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean),
+  );
+}
+
+const nodeEnv = process.env.NODE_ENV?.trim() || "development";
+const trustedProxyIps = (process.env.TRUSTED_PROXY_IPS || "127.0.0.1,::1")
+  .split(",").map((value) => value.trim()).filter(Boolean);
+if (trustedProxyIps.some((value) => !isIP(value))) {
+  throw new Error("TRUSTED_PROXY_IPS must contain comma-separated IP addresses");
+}
+const corsAllowedOrigins = origins("CORS_ALLOWED_ORIGINS");
+const adminAllowedOrigins = origins("ADMIN_ALLOWED_ORIGINS");
+if (nodeEnv !== "production") {
+  adminAllowedOrigins.add("http://localhost:5174");
+  adminAllowedOrigins.add("http://127.0.0.1:5174");
+}
+const adminSecretEncryptionKeyRaw =
+  process.env.ADMIN_SECRET_ENCRYPTION_KEY?.trim() || "";
+let adminSecretEncryptionKey: Buffer | null = null;
+
+if (adminSecretEncryptionKeyRaw) {
+  const key = Buffer.from(adminSecretEncryptionKeyRaw, "base64");
+  if (
+    key.length !== 32 ||
+    key.toString("base64") !== adminSecretEncryptionKeyRaw
+  ) {
+    throw new Error(
+      "ADMIN_SECRET_ENCRYPTION_KEY must be exactly 32 bytes encoded as canonical base64",
+    );
+  }
+  adminSecretEncryptionKey = key;
+}
+
 if (emailVerificationRequired && emailProvider === "none") {
   throw new Error(
     "EMAIL_VERIFICATION_REQUIRED=true requires a real EMAIL_PROVIDER"
@@ -84,7 +128,8 @@ if (emailVerificationRequired && emailProvider === "none") {
 }
 
 export const config = Object.freeze({
-  nodeEnv: process.env.NODE_ENV?.trim() || "development",
+  nodeEnv,
+  trustedProxyIps,
   host: process.env.HOST?.trim() || "0.0.0.0",
   port: integer("PORT", 3100),
   logLevel: process.env.LOG_LEVEL?.trim() || "info",
@@ -107,11 +152,12 @@ export const config = Object.freeze({
   emailVerificationRequired,
   emailProvider,
   paymentProvider: process.env.PAYMENT_PROVIDER?.trim() || "none",
+  paymentCallbackBaseUrl,
 
-  corsAllowedOrigins: new Set(
-    (process.env.CORS_ALLOWED_ORIGINS || "")
-      .split(",")
-      .map((value) => value.trim())
-      .filter(Boolean)
-  )
+  corsAllowedOrigins: new Set([
+    ...corsAllowedOrigins,
+    ...adminAllowedOrigins,
+  ]),
+  adminAllowedOrigins,
+  adminSecretEncryptionKey,
 });

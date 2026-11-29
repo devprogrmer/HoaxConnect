@@ -5,11 +5,23 @@ const {
   dialog,
   session,
   safeStorage,
+  net,
+  powerMonitor,
+  Tray,
+  Menu,
+  shell,
 } = require("electron");
 
 const path = require("path");
 const { createElectronAuthOwner } = require("./auth/auth-owner.cjs");
 const { isTrustedAuthSender } = require("./auth/ipc-guard.cjs");
+const { createDeviceReporter } = require("./device-reporting.cjs");
+const { createVpnConnection } = require("./vpn-connection.cjs");
+const { createVpnServiceClient } = require("./vpn-service-client.cjs");
+const { createVpnIpcHandlers } = require("./vpn-ipc.cjs");
+const { createDesktopLifecycle } = require("./desktop-lifecycle.cjs");
+const { createGameFieldRecorder } = require("./game-field-validation.cjs");
+const { createGameCatalogCache } = require("./game-catalog-cache.cjs");
 
 const {
   pingHost,
@@ -52,6 +64,10 @@ app.setAppUserModelId(
 );
 
 let mainWindow = null;
+let desktopLifecycle = null;
+let authRuntime = null;
+let finalizingQuit = false;
+let gameFieldRecorder = null;
 
 const hasSingleInstanceLock =
   app.requestSingleInstanceLock();
@@ -392,10 +408,12 @@ function registerIPC() {
         !scan.detected ||
         !scan.server
       ) {
-        return {
+        const result = {
           ...scan,
           measurement: null,
         };
+        try { gameFieldRecorder?.sample(result, authRuntime?.vpnConnection.getState()); } catch {}
+        return result;
       }
 
       let ping = null;
@@ -448,7 +466,7 @@ function registerIPC() {
           tcp.latencyMs;
       }
 
-      return {
+      const result = {
         ...scan,
 
         measurement: {
@@ -472,8 +490,31 @@ function registerIPC() {
             ),
         },
       };
+      try { gameFieldRecorder?.sample(result, authRuntime?.vpnConnection.getState()); } catch {}
+      return result;
     }
   );
+
+  ipcMain.handle("game:field-start", async (_event, input) => {
+    try {
+      const vpn = authRuntime?.vpnConnection.getState();
+      if (vpn?.status !== "connected" || !Array.isArray(vpn.paths) || vpn.paths.length < 2)
+        throw new Error("Connect HoaxConnect with at least two active paths before field validation.");
+      const scan = await scanActiveGame();
+      if (!scan.detected || scan.game?.id !== String(input?.game || "").toLowerCase() || !scan.server)
+        throw new Error("Start the selected game and join an active match before field validation.");
+      const observedPublicIp = await getPublicIP();
+      const run = gameFieldRecorder.start({ ...input, observedPublicIp });
+      gameFieldRecorder.sample({ ...scan, measurement: null }, vpn);
+      return { ok: true, run: gameFieldRecorder.status() || run };
+    }
+    catch (error) { return { ok: false, error: { code: "FIELD_START_FAILED", message: error?.message || "Field validation could not start." } }; }
+  });
+  ipcMain.handle("game:field-status", async () => ({ ok: true, run: gameFieldRecorder.status() }));
+  ipcMain.handle("game:field-finish", async () => {
+    try { return { ok: true, ...gameFieldRecorder.finish() }; }
+    catch (error) { return { ok: false, error: { code: "FIELD_FINISH_FAILED", message: error?.message || "Field validation could not finish." } }; }
+  });
 }
 
 function registerAuthIPC() {
@@ -487,6 +528,27 @@ function registerAuthIPC() {
       clientVersion: app.getVersion(),
     },
   });
+  const catalogCache = createGameCatalogCache({ userDataPath: app.getPath("userData") });
+  const reporter = createDeviceReporter({
+    owner: authOwner, userDataPath: app.getPath("userData"), isOnline: () => net.isOnline(),
+    onPolicyError: (error) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("auth:policy", error);
+      }
+    },
+  });
+  const vpnConnection = createVpnConnection({
+    api: {
+      authorizeMulti: (input) => authOwner.authorizeVpnMulti(input),
+      disconnect: () => authOwner.disconnectVpn(),
+    },
+    service: createVpnServiceClient(),
+  });
+  const vpnHandlers = createVpnIpcHandlers({
+    connection: vpnConnection,
+    readSplitState,
+  });
+  reporter.start();
 
   function trusted(event) {
     return isTrustedAuthSender(
@@ -513,17 +575,23 @@ function registerAuthIPC() {
 
   ipcMain.handle("auth:login", async (event, input) => {
     if (!trusted(event)) return rejected();
-    return await authOwner.login(input);
+    const result = await authOwner.login(input);
+    if (result.ok) void reporter.tick();
+    return result;
   });
 
   ipcMain.handle("auth:restore", async (event) => {
     if (!trusted(event)) return rejected();
-    return await authOwner.restore();
+    const result = await authOwner.restore();
+    if (result.ok) void reporter.tick();
+    return result;
   });
 
   ipcMain.handle("auth:register", async (event, input) => {
     if (!trusted(event)) return rejected();
-    return await authOwner.register(input);
+    const result = await authOwner.register(input);
+    if (result.ok) void reporter.tick();
+    return result;
   });
 
   ipcMain.handle("auth:logout", async (event) => {
@@ -535,6 +603,67 @@ function registerAuthIPC() {
     if (!trusted(event)) return rejected();
     return await authOwner.logoutAll();
   });
+  ipcMain.handle("payments:plans", async (event) => {
+    if (!trusted(event)) return rejected();
+    try { return { ok: true, ...(await authOwner.listPlans()) }; }
+    catch (error) { return { ok: false, error: { code: error?.backendCode || "PLANS_FAILED", message: error?.message || "Plans could not be loaded." } }; }
+  });
+  ipcMain.handle("catalog:games", async (event) => {
+    if (!trusted(event)) return rejected();
+    try {
+      const manifest = await authOwner.fetchGameCatalog();
+      return { ok: true, manifest: catalogCache.save(manifest), stale: false };
+    } catch (error) {
+      const cached = catalogCache.load();
+      if (cached) return { ok: true, ...cached };
+      return { ok: false, error: { code: "CATALOG_UNAVAILABLE", message: "The game catalog is unavailable." } };
+    }
+  });
+  ipcMain.handle("payments:checkout", async (event, input) => {
+    if (!trusted(event)) return rejected();
+    try {
+      if (!input || typeof input.planId !== "string" || !/^[0-9a-f-]{36}$/i.test(input.planId))
+        throw new Error("A valid plan is required.");
+      const result = await authOwner.createCheckout({
+        plan_id: input.planId,
+        idempotency_key: require("node:crypto").randomUUID(),
+      });
+      const redirect = result?.redirect_url;
+      if (typeof redirect !== "string" || !/^https:\/\/www\.zarinpal\.com\/pg\/StartPay\/[A-Za-z0-9_-]+$/.test(redirect))
+        throw new Error("The Backend returned an invalid payment address.");
+      await shell.openExternal(redirect);
+      return { ok: true, paymentId: result.payment_id, status: result.status };
+    } catch (error) {
+      return { ok: false, error: { code: error?.backendCode || "CHECKOUT_FAILED", message: error?.message || "Checkout could not be started." } };
+    }
+  });
+  ipcMain.handle("vpn:status", async (event) => {
+    if (!trusted(event)) return rejected();
+    return vpnHandlers.status();
+  });
+  ipcMain.handle("vpn:nodes", async (event) => {
+    if (!trusted(event)) return rejected();
+    try { return { ok: true, nodes: await authOwner.listVpnNodes() }; }
+    catch (error) { return { ok: false, error: { code: "VPN_NODES_FAILED", message: error?.message || "VPN nodes could not be loaded." } }; }
+  });
+  ipcMain.handle("vpn:connect", async (event, input) => {
+    if (!trusted(event)) return rejected();
+    return await vpnHandlers.connect(input);
+  });
+  ipcMain.handle("vpn:disconnect", async (event) => {
+    if (!trusted(event)) return rejected();
+    return await vpnHandlers.disconnect();
+  });
+  ipcMain.handle("reporting:get-settings", (event) => {
+    if (!trusted(event)) return rejected();
+    return { ok: true, ...reporter.getSettings() };
+  });
+  ipcMain.handle("reporting:set-permissions", async (event, input) => {
+    if (!trusted(event)) return rejected();
+    try { return { ok: true, ...await reporter.setPermissions(input) }; }
+    catch { return { ok: false, error: { code: "SETTINGS_SAVE_FAILED", message: "Reporting settings could not be saved." } }; }
+  });
+  return { vpnConnection, reporter };
 }
 
 function createWindow() {
@@ -551,6 +680,8 @@ function createWindow() {
 
       title:
         "HoaxConnect",
+
+      show: !process.argv.includes("--hidden"),
 
       autoHideMenuBar:
         true,
@@ -621,6 +752,13 @@ function createWindow() {
     );
 
   mainWindow.on(
+    "close",
+    (event) => {
+      desktopLifecycle?.handleWindowClose(event);
+    }
+  );
+
+  mainWindow.on(
     "closed",
     () => {
       mainWindow = null;
@@ -669,11 +807,25 @@ app.whenReady().then(() => {
     );
 
   registerIPC();
-  registerAuthIPC();
+  gameFieldRecorder = createGameFieldRecorder({ root: app.getPath("userData") });
+  authRuntime = registerAuthIPC();
+
+  desktopLifecycle = createDesktopLifecycle({
+    app,
+    powerMonitor,
+    createTray: (icon) => new Tray(icon),
+    buildMenu: (items) => Menu.buildFromTemplate(items),
+    iconPath: path.join(__dirname, "..", "build", "icon.ico"),
+    connection: authRuntime.vpnConnection,
+    getWindow: () => mainWindow,
+  });
+  desktopLifecycle.start();
 
   registerUpdater();
 
-  createWindow();
+  authRuntime.vpnConnection.recover("app_startup")
+    .catch(() => {})
+    .finally(createWindow);
 });
 
 app.on(
@@ -692,17 +844,26 @@ app.on(
 app.on(
   "window-all-closed",
   () => {
-    if (
-      process.platform !==
-      "darwin"
-    ) {
-      app.quit();
-    }
+    // The Windows client remains available in the tray. Explicit Quit owns
+    // shutdown and performs fail-closed tunnel cleanup first.
   }
 );
 
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (!finalizingQuit && authRuntime) {
+    event.preventDefault();
+    finalizingQuit = true;
+    let timeout;
+    Promise.race([
+      Promise.allSettled([desktopLifecycle?.stop(), authRuntime.reporter.stop()]),
+      new Promise((resolve) => { timeout = setTimeout(resolve, 4000); }),
+    ]).finally(() => {
+      clearTimeout(timeout);
+      app.quit();
+    });
+    return;
+  }
   try {
     stopTrafficHelper();
   } catch {}

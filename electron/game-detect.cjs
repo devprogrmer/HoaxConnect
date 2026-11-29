@@ -28,6 +28,11 @@ const GAME_CATALOG = [
     processes: [/^TslGame\.exe$/i],
   },
   {
+    id: "warzone",
+    name: "Call of Duty: Warzone",
+    processes: [/^cod\.exe$/i, /^cod22-cod\.exe$/i, /^ModernWarfare(?:2|3)?\.exe$/i],
+  },
+  {
     id: "fivem",
     name: "FiveM",
     processes: [
