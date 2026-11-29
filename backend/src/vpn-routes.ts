@@ -258,3 +258,13 @@ export async function registerVpnRoutes(app: FastifyInstance) {
           OR vpn_route_group_node_keys.public_key = EXCLUDED.public_key
        RETURNING group_id, node_id, config_version::text`,
       [input.group_id, input.config_version, identity.nodeId, input.public_key],
+    );
+    if (!result.rowCount) {
+      throw new ApiError(409, "ROUTE_GROUP_KEY_REJECTED",
+        "Route group is inactive, stale, or this node is not a member.");
+    }
+    return { data: result.rows[0] };
+  });
+
+}
+
