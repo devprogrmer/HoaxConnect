@@ -13,10 +13,10 @@ HoaxConnect can authorize two to five Iran entry nodes from one active Route Gro
 ## Required server state
 
 - Option 1 must be staged and active for the Route Group.
-- Every requested Iran entry and the Turkey gateway must have a fresh agent heartbeat and fresh healthy route-group report.
+- Every requested Iran entry and the selected non-Iran egress gateway must have a fresh agent heartbeat and fresh healthy route-group report.
 - Iran client CIDRs must be distinct and must have adequate free addresses.
 - The subscription's concurrent-session limit counts the multi-entry set as one logical connection.
 
 ## Verification boundary
 
-CI verifies PostgreSQL allocation/rollback, API validation, desktop state, service protocol, generated multi-endpoint configuration against the pinned sing-box binary, the Windows installer and installed-service smoke test. Actual ISP diversity, public UDP reachability and game behavior still require field validation on real Iran and Turkey hosts before production release.
+CI verifies PostgreSQL allocation/rollback, destination-country selection, API validation, desktop state, service protocol, generated multi-endpoint configuration against the pinned sing-box binary, the Windows installer and installed-service smoke test. Actual ISP diversity, public UDP reachability and game behavior still require field validation on real Iran and destination hosts before production release.

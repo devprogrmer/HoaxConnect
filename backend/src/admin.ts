@@ -1095,7 +1095,7 @@ async function validateLinkAllocation(client: PoolClient, cidr: string, port: nu
      UNION ALL SELECT 1 FROM vpn_nodes WHERE tunnel_cidr && $1::cidr LIMIT 1`,
     [cidr, excludeId ?? null, gatewayId, port],
   );
-  if (conflicts.rowCount) throw conflict("Link network or Turkey gateway UDP port overlaps an existing allocation.");
+  if (conflicts.rowCount) throw conflict("Link network or egress gateway UDP port overlaps an existing allocation.");
 }
 
 async function createRouteGroup(request: FastifyRequest, admin: AdminContext) {
@@ -1110,9 +1110,9 @@ async function createRouteGroup(request: FastifyRequest, admin: AdminContext) {
         [[input.gateway_node_id, ...input.entry_node_ids]],
       );
       const byId = new Map(nodes.rows.map((node) => [node.id, node.country_code]));
-      if (byId.get(input.gateway_node_id) !== "TR" ||
+      if (!byId.get(input.gateway_node_id) || byId.get(input.gateway_node_id) === "IR" ||
           input.entry_node_ids.some((id) => byId.get(id) !== "IR")) {
-        throw conflict("Select one Turkey gateway and active Iran entry nodes.");
+        throw conflict("Select one non-Iran egress gateway and active Iran entry nodes.");
       }
       await validateLinkAllocation(client, input.link_cidr, input.link_port, input.gateway_node_id);
       let group;
@@ -1166,9 +1166,9 @@ async function updateRouteGroup(request: FastifyRequest, admin: AdminContext) {
          FOR SHARE`, [[input.gateway_node_id, ...input.entry_node_ids]],
       );
       const byId = new Map(nodes.rows.map((node) => [node.id, node.country_code]));
-      if (byId.get(input.gateway_node_id) !== "TR" ||
+      if (!byId.get(input.gateway_node_id) || byId.get(input.gateway_node_id) === "IR" ||
           input.entry_node_ids.some((id) => byId.get(id) !== "IR")) {
-        throw conflict("Select one Turkey gateway and active Iran entry nodes.");
+        throw conflict("Select one non-Iran egress gateway and active Iran entry nodes.");
       }
       await validateLinkAllocation(client, input.link_cidr, input.link_port,
         input.gateway_node_id, groupId);

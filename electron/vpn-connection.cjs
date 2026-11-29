@@ -99,6 +99,8 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
           const identity = await service.identity();
           const authorization = await api.authorizeMulti({
             clientPublicKey: identity.publicKey, pathCount: input?.pathCount ?? 2,
+            ...(input?.countryCode ? { countryCode: input.countryCode } : {}),
+            ...(input?.region ? { region: input.region } : {}),
           });
           remoteAuthorized = true;
           await service.connect({

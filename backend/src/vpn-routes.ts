@@ -23,6 +23,8 @@ const authorizeSchema = z.object({
 const multiAuthorizeSchema = z.object({
   client_public_key: publicKey,
   path_count: z.number().int().min(2).max(5).default(2),
+  country_code: z.string().regex(/^[A-Z]{2}$/).optional(),
+  region: z.string().min(1).max(100).optional(),
 }).strict();
 
 export async function registerVpnRoutes(app: FastifyInstance) {
@@ -30,17 +32,19 @@ export async function registerVpnRoutes(app: FastifyInstance) {
     await authenticate(request);
     z.object({}).strict().parse(request.body ?? {});
     const result = await pool.query(
-      `SELECT id, name, country_code, region, city,
-              capacity_peers, current_peers,
-              CASE WHEN capacity_peers > 0
-                THEN least(100, round(current_peers * 100.0 / capacity_peers)::int)
+      `SELECT n.id, n.name, n.country_code, n.region, n.city,
+              n.capacity_peers, n.current_peers,
+              CASE WHEN n.capacity_peers > 0
+                THEN least(100, round(n.current_peers * 100.0 / n.capacity_peers)::int)
                 ELSE 0
               END AS load_percent
-       FROM vpn_nodes
-       WHERE enabled = true AND status = 'online'
-         AND last_seen_at > now() - interval '90 seconds'
-         AND (capacity_peers = 0 OR current_peers < capacity_peers)
-       ORDER BY load_percent, country_code, region, name`,
+       FROM vpn_nodes n
+       WHERE n.enabled = true AND n.status = 'online' AND n.country_code <> 'IR'
+         AND n.last_seen_at > now() - interval '90 seconds'
+         AND (n.capacity_peers = 0 OR n.current_peers < n.capacity_peers)
+         AND EXISTS (SELECT 1 FROM vpn_route_groups g
+           WHERE g.gateway_node_id = n.id AND g.enabled = true AND g.phase = 'active')
+       ORDER BY load_percent, n.country_code, n.region, n.name`,
     );
     return { data: { nodes: result.rows } };
   });
@@ -71,6 +75,8 @@ export async function registerVpnRoutes(app: FastifyInstance) {
       await client.query("BEGIN");
       const data = await authorizeVpnMultiSession(client, auth, {
         clientPublicKey: input.client_public_key, pathCount: input.path_count,
+        ...(input.country_code ? { countryCode: input.country_code } : {}),
+        ...(input.region ? { region: input.region } : {}),
       });
       await client.query("COMMIT");
       return { data };

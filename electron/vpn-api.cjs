@@ -119,9 +119,17 @@ function createVpnApi({ requestAuthenticated }) {
       if (!Number.isInteger(pathCount) || pathCount < 2 || pathCount > 5) {
         throw new Error("Multi-entry path count must be between two and five.");
       }
+      if (input.countryCode !== undefined && !/^[A-Z]{2}$/.test(input.countryCode)) {
+        throw new Error("A valid egress country code is required.");
+      }
+      if (input.region !== undefined && (!requiredString(input.region) || input.region.length > 100)) {
+        throw new Error("A valid egress region is required.");
+      }
       return validateMultiAuthorization(await requestAuthenticated(
         "/api/v1/vpn/authorize-multi",
-        { client_public_key: input.clientPublicKey, path_count: pathCount },
+        { client_public_key: input.clientPublicKey, path_count: pathCount,
+          ...(input.countryCode ? { country_code: input.countryCode } : {}),
+          ...(input.region ? { region: input.region } : {}) },
       ));
     },
 

@@ -49,7 +49,8 @@ test("connection authorizes and applies only selected executable paths", async (
   const state = await connection.connect({
     mode: "selected-only",
     apps: [APP],
-    location: { countryCode: "DE", region: "Frankfurt" },
+    countryCode: "DE",
+    region: "Frankfurt",
   });
 
   assert.equal(state.status, "connected");
@@ -57,6 +58,8 @@ test("connection authorizes and applies only selected executable paths", async (
   assert.equal(state.paths.length, 2);
   assert.equal(calls[0][0], "authorize");
   assert.equal(calls[0][1].clientPublicKey, CLIENT_KEY);
+  assert.equal(calls[0][1].countryCode, "DE");
+  assert.equal(calls[0][1].region, "Frankfurt");
   assert.deepEqual(calls[1][1].applicationPaths, ["C:\\Games\\Game.exe"]);
   assert.equal(calls[1][1].authorization.connection_group_id, "connection-group");
   assert.deepEqual(calls[1][1].authorization.multipath.relays,

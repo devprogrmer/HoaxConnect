@@ -1,29 +1,29 @@
-# Iran–Turkey tunnel contract
+# Iran–egress tunnel contract
 
 ## Transport
 
 The Windows client routes selected game processes into its stable virtual adapter.
-Iran entry nodes forward encrypted WireGuard UDP traffic toward one Turkey gateway.
-Turkey holds the authoritative client session and NAT mapping, forwards inner IPv4
+Iran entry nodes forward encrypted WireGuard UDP traffic toward one selected non-Iran gateway.
+The egress holds the authoritative client session and NAT mapping, forwards inner IPv4
 TCP and UDP packets to the game, and returns the replies through a currently
 healthy entry path. The control API and Admin UI never forward game packets.
 
 The existing integration harness uses one WireGuard peer between Iran 1 and
-Turkey. Iran 2 relays outer UDP packets when the direct path loses probes.
+the egress. Iran 2 relays outer UDP packets when the direct path loses probes.
 The two Linux controllers update dedicated routing-table host routes in both
 directions. This is an integration topology, not yet the production multi-entry
 transport. To survive complete Iran 1 loss, the Windows client must have a
-second independently reachable Iran entry and Turkey must accept traffic for the
+second independently reachable Iran entry and the egress must accept traffic for the
 same logical client session through either entry while preserving its inner
 address and NAT state.
 
 ## Admin workflow to implement
 
 1. An operator registers nodes with country, region, capacity, public endpoint,
-   and role (Iran entry, relay, Turkey gateway). Reject duplicate endpoints,
+   and role (Iran entry, relay, egress gateway). Reject duplicate endpoints,
    unsafe addresses, conflicting address pools, and missing capacity.
 2. An operator creates a route group connecting eligible Iran entries to one
-   Turkey gateway. The control API validates topology and stores versioned
+   selected egress gateway. The control API validates topology and stores versioned
    desired state. Nodes receive only the settings and peer public keys they
    own, through authenticated agent requests. Private keys remain on nodes.
 3. The operator enables a group only after both directions pass authenticated
