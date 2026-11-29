@@ -714,6 +714,9 @@ function createElectronAuthOwner({
     createCheckout(input) {
       return serial(() => requestAuthenticated("/api/v1/client/payments/checkout", input));
     },
+    fetchGameCatalog() {
+      return serial(() => requestAuthenticated("/api/v1/catalog/games", {}));
+    },
     reportDeviceState(payload, expectedDeviceId) {
       return serial(async () => {
         if (!accessToken || currentState.device?.id !== expectedDeviceId) {

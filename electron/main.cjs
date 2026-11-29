@@ -21,6 +21,7 @@ const { createVpnServiceClient } = require("./vpn-service-client.cjs");
 const { createVpnIpcHandlers } = require("./vpn-ipc.cjs");
 const { createDesktopLifecycle } = require("./desktop-lifecycle.cjs");
 const { createGameFieldRecorder } = require("./game-field-validation.cjs");
+const { createGameCatalogCache } = require("./game-catalog-cache.cjs");
 
 const {
   pingHost,
@@ -527,6 +528,7 @@ function registerAuthIPC() {
       clientVersion: app.getVersion(),
     },
   });
+  const catalogCache = createGameCatalogCache({ userDataPath: app.getPath("userData") });
   const reporter = createDeviceReporter({
     owner: authOwner, userDataPath: app.getPath("userData"), isOnline: () => net.isOnline(),
     onPolicyError: (error) => {
@@ -605,6 +607,17 @@ function registerAuthIPC() {
     if (!trusted(event)) return rejected();
     try { return { ok: true, ...(await authOwner.listPlans()) }; }
     catch (error) { return { ok: false, error: { code: error?.backendCode || "PLANS_FAILED", message: error?.message || "Plans could not be loaded." } }; }
+  });
+  ipcMain.handle("catalog:games", async (event) => {
+    if (!trusted(event)) return rejected();
+    try {
+      const manifest = await authOwner.fetchGameCatalog();
+      return { ok: true, manifest: catalogCache.save(manifest), stale: false };
+    } catch (error) {
+      const cached = catalogCache.load();
+      if (cached) return { ok: true, ...cached };
+      return { ok: false, error: { code: "CATALOG_UNAVAILABLE", message: "The game catalog is unavailable." } };
+    }
   });
   ipcMain.handle("payments:checkout", async (event, input) => {
     if (!trusted(event)) return rejected();

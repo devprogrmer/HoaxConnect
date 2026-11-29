@@ -26,6 +26,7 @@ import { hashPassword, verifyPassword } from "./security.js";
 import { revokeVpnSessions } from "./vpn-control.js";
 import { inspectRouteInventory, type InventoryNode } from "./route-group-preflight.js";
 import { failUnhealthyGroups } from "./route-group-transport.js";
+import { catalogEntrySchema } from "./game-catalog.js";
 
 const ADMIN_SESSION_SECONDS = 8 * 60 * 60;
 const ADMIN_COOKIE_NAME = "hc_admin_session";
@@ -53,6 +54,41 @@ type AdminHandler = (
 
 const uuidSchema = z.string().uuid();
 const reasonSchema = z.string().trim().min(8).max(500);
+
+async function listCatalogEntries() {
+  const [state, entries] = await Promise.all([
+    pool.query("SELECT version::text, generated_at FROM game_catalog_state WHERE singleton=true"),
+    pool.query(`SELECT slug,kind,name_en,name_fa,platforms,launcher_ids,executables,regions,
+      tcp_ports,udp_ports,ARRAY(SELECT value::text FROM unnest(destination_cidrs) value) destination_cidrs,
+      route_profile,artwork_url,enabled,updated_at FROM game_catalog_entries ORDER BY kind,name_en`),
+  ]);
+  return { data: { ...state.rows[0], entries: entries.rows } };
+}
+
+async function saveCatalogEntry(request: FastifyRequest, admin: AdminContext) {
+  const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{1,63}$/).parse((request.params as { slug: string }).slug);
+  const input = catalogEntrySchema.omit({ slug: true }).extend({ reason: reasonSchema }).parse(request.body);
+  const { reason, ...entry } = input;
+  const data = await auditedMutation(request, admin, "catalog.entry.upsert", "game_catalog_entry", slug, reason,
+    async (client) => {
+      const result = await client.query(`INSERT INTO game_catalog_entries
+        (slug,kind,name_en,name_fa,platforms,launcher_ids,executables,regions,tcp_ports,udp_ports,
+         destination_cidrs,route_profile,artwork_url,enabled)
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11::cidr[],$12,$13,$14)
+        ON CONFLICT (slug) DO UPDATE SET kind=EXCLUDED.kind,name_en=EXCLUDED.name_en,
+          name_fa=EXCLUDED.name_fa,platforms=EXCLUDED.platforms,launcher_ids=EXCLUDED.launcher_ids,
+          executables=EXCLUDED.executables,regions=EXCLUDED.regions,tcp_ports=EXCLUDED.tcp_ports,
+          udp_ports=EXCLUDED.udp_ports,destination_cidrs=EXCLUDED.destination_cidrs,
+          route_profile=EXCLUDED.route_profile,artwork_url=EXCLUDED.artwork_url,
+          enabled=EXCLUDED.enabled,updated_at=now() RETURNING *`,
+        [slug,entry.kind,entry.name_en,entry.name_fa,entry.platforms,JSON.stringify(entry.launcher_ids),
+          entry.executables.map(v=>v.toLowerCase()),entry.regions,entry.tcp_ports,entry.udp_ports,
+          entry.destination_cidrs,entry.route_profile,entry.artwork_url,entry.enabled]);
+      await client.query("UPDATE game_catalog_state SET version=version+1, generated_at=now() WHERE singleton=true");
+      return result.rows[0];
+    }, { slug, route_profile: entry.route_profile, enabled: entry.enabled });
+  return { data };
+}
 
 function apiError(
   statusCode: number,
@@ -2924,5 +2960,14 @@ export async function registerAdminRoutes(
     "/api/v1/admin/providers/:provider/status",
     adminHandler("providers.secrets.write", async (request, _reply, admin) =>
       setProviderEnabled(request, admin), true),
+  );
+  app.get(
+    "/api/v1/admin/catalog/games",
+    adminHandler("catalog.read", listCatalogEntries),
+  );
+  app.put(
+    "/api/v1/admin/catalog/games/:slug",
+    adminHandler("catalog.write", async (request, _reply, admin) =>
+      saveCatalogEntry(request, admin), true),
   );
 }
