@@ -48,6 +48,7 @@ type View =
   | "user-detail"
   | "sessions"
   | "plans"
+  | "catalog"
   | "subscriptions"
   | "nodes"
   | "route-groups"
@@ -88,6 +89,7 @@ const navGroups: Array<{ label: string; items: NavItem[] }> = [
     label: "PRODUCT",
     items: [
       { id: "plans", label: "Plans", icon: Layers3, access: "plans.read" },
+      { id: "catalog", label: "Game catalog", icon: Activity, access: "catalog.read" },
       { id: "subscriptions", label: "Subscriptions", icon: Activity, access: "subscriptions.read" },
       { id: "payments", label: "Payments", icon: CreditCard, access: "payments.read" },
     ],
@@ -119,14 +121,14 @@ function hasRoleAccess(role: Admin["role"], access?: string): boolean {
       "dashboard.read",
       "users.read", "sessions.read", "plans.read", "subscriptions.read",
       "payments.read", "nodes.read", "audit.read", "providers.status.read",
-      "telemetry.read",
+      "telemetry.read", "catalog.read", "catalog.write",
       "beta.read", "beta.manage",
     ],
-    support: ["dashboard.read", "users.read", "sessions.read", "subscriptions.read", "payments.read", "beta.read"],
+    support: ["dashboard.read", "users.read", "sessions.read", "subscriptions.read", "payments.read", "beta.read", "catalog.read"],
     read_only: [
       "dashboard.read",
       "users.read", "sessions.read", "plans.read", "subscriptions.read",
-      "payments.read", "nodes.read", "beta.read",
+      "payments.read", "nodes.read", "beta.read", "catalog.read",
     ],
   };
   return grants[role].includes(access);
@@ -709,6 +711,71 @@ function PlansPage({ refresh, admin, onAction, onRefresh }: { refresh: number; a
   );
 }
 
+type CatalogEntry = {
+  slug: string; kind: "game" | "app"; name_en: string; name_fa: string | null;
+  platforms: string[]; launcher_ids: Record<string, string>; executables: string[];
+  regions: string[]; tcp_ports: number[]; udp_ports: number[]; destination_cidrs: string[];
+  route_profile: "competitive" | "resilient" | "balanced"; artwork_url: string | null;
+  enabled: boolean; updated_at?: string;
+};
+type CatalogResponse = { version: string; generated_at: string; entries: CatalogEntry[] };
+
+const csv = (values: Array<string | number>) => values.join(", ");
+const strings = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
+const ports = (value: string) => strings(value).map(Number);
+
+function CatalogDialog({ entry, busy, onClose, onSave }: { entry: CatalogEntry | null; busy: boolean; onClose: () => void; onSave: (slug: string, value: Record<string, unknown>) => void }) {
+  const [form, setForm] = useState({
+    slug: entry?.slug || "", kind: entry?.kind || "game", name_en: entry?.name_en || "", name_fa: entry?.name_fa || "",
+    platforms: csv(entry?.platforms || ["windows"]), executables: csv(entry?.executables || []), regions: csv(entry?.regions || []),
+    tcp_ports: csv(entry?.tcp_ports || []), udp_ports: csv(entry?.udp_ports || []), destination_cidrs: csv(entry?.destination_cidrs || []),
+    route_profile: entry?.route_profile || "competitive", artwork_url: entry?.artwork_url || "", enabled: entry?.enabled ?? true, reason: "",
+  });
+  function set<K extends keyof typeof form>(key: K, value: (typeof form)[K]) { setForm((previous) => ({ ...previous, [key]: value })); }
+  return <div className="modal-backdrop"><form className="modal modal-wide" role="dialog" aria-modal="true" onSubmit={(event) => { event.preventDefault(); onSave(form.slug, {
+    kind: form.kind, name_en: form.name_en, name_fa: form.name_fa.trim() || null, platforms: strings(form.platforms), launcher_ids: entry?.launcher_ids || {},
+    executables: strings(form.executables), regions: strings(form.regions), tcp_ports: ports(form.tcp_ports), udp_ports: ports(form.udp_ports),
+    destination_cidrs: strings(form.destination_cidrs), route_profile: form.route_profile, artwork_url: form.artwork_url.trim() || null, enabled: form.enabled, reason: form.reason,
+  }); }}>
+    <div className="modal-head"><div><span className="eyebrow">ROUTING CATALOG</span><h2>{entry ? "Edit game profile" : "Add game profile"}</h2></div><button className="icon-button" type="button" title="Close" onClick={onClose}><X size={17} /></button></div>
+    <div className="form-grid">
+      <label className="field"><span>Slug</span><input value={form.slug} onChange={(e) => set("slug", e.target.value.toLowerCase())} disabled={Boolean(entry)} pattern="[a-z0-9][a-z0-9-]{1,63}" required /></label>
+      <label className="field"><span>Type</span><select value={form.kind} onChange={(e) => set("kind", e.target.value as "game")}><option value="game">Game</option><option value="app">App</option></select></label>
+      <label className="field"><span>English name</span><input value={form.name_en} onChange={(e) => set("name_en", e.target.value)} maxLength={120} required /></label>
+      <label className="field"><span>Persian name</span><input value={form.name_fa} onChange={(e) => set("name_fa", e.target.value)} maxLength={120} /></label>
+      <label className="field"><span>Route profile</span><select value={form.route_profile} onChange={(e) => set("route_profile", e.target.value as "competitive")}><option value="competitive">Competitive</option><option value="resilient">Resilient</option><option value="balanced">Balanced</option></select></label>
+      <label className="field"><span>Platforms · comma separated</span><input value={form.platforms} onChange={(e) => set("platforms", e.target.value)} required /></label>
+      <label className="field field-span"><span>Executables · comma separated</span><input value={form.executables} onChange={(e) => set("executables", e.target.value)} placeholder="game.exe, launcher.exe" required /></label>
+      <label className="field"><span>Regions</span><input value={form.regions} onChange={(e) => set("regions", e.target.value)} placeholder="eu, me, asia" /></label>
+      <label className="field"><span>Artwork URL · HTTPS</span><input type="url" value={form.artwork_url} onChange={(e) => set("artwork_url", e.target.value)} /></label>
+      <label className="field"><span>TCP ports</span><input value={form.tcp_ports} onChange={(e) => set("tcp_ports", e.target.value)} inputMode="numeric" /></label>
+      <label className="field"><span>UDP ports</span><input value={form.udp_ports} onChange={(e) => set("udp_ports", e.target.value)} inputMode="numeric" /></label>
+      <label className="field field-span"><span>Destination CIDRs</span><textarea value={form.destination_cidrs} onChange={(e) => set("destination_cidrs", e.target.value)} rows={2} placeholder="203.0.113.0/24, 2001:db8::/32" /></label>
+      <label className="toggle-field field-span"><span><strong>Published to clients</strong><small>Disabled entries remain in Admin but are omitted from client manifests.</small></span><input type="checkbox" checked={form.enabled} onChange={(e) => set("enabled", e.target.checked)} /></label>
+    </div>
+    <label className="field"><span>Audit reason (required)</span><textarea value={form.reason} onChange={(e) => set("reason", e.target.value)} minLength={8} maxLength={500} required rows={2} /></label>
+    <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy}>{busy ? "Saving…" : "Save profile"}</button></div>
+  </form></div>;
+}
+
+function CatalogPage({ refresh, admin, onAction, onRefresh }: { refresh: number; admin: Admin; onAction: (action: ActionDialogState) => void; onRefresh: (message: string) => void }) {
+  const result = useResource<CatalogResponse>("/catalog/games", refresh);
+  const [editing, setEditing] = useState<CatalogEntry | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const canWrite = admin.role === "admin" || admin.role === "superadmin";
+  async function save(slug: string, value: Record<string, unknown>) {
+    setBusy(true);
+    try { await adminApi(`/catalog/games/${encodeURIComponent(slug)}`, { method: "PUT", body: jsonBody(value) }); setEditing(undefined); onRefresh("Catalog profile saved and manifest version advanced."); }
+    catch (error) { onAction({ title: "Catalog profile was not saved", description: error instanceof Error ? error.message : "Request failed.", endpoint: "", payload: {}, readOnly: true }); }
+    finally { setBusy(false); }
+  }
+  return <>
+    <PageHeading eyebrow="PRODUCT / ROUTING" title="Game catalog" description={`Version ${result.data?.version || "—"} · authenticated profiles used by automatic route selection and offline client cache.`} action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Add profile</button> : undefined} />
+    <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.entries.length ? <DataTable headers={["Game / app", "Processes", "Regions", "Ports", "Profile", "State", ""]}>{result.data.entries.map((entry) => <tr key={entry.slug}><td><strong>{entry.name_en}</strong><small>{entry.name_fa || entry.slug}</small></td><td>{entry.executables.join(", ")}</td><td>{entry.regions.join(", ") || "Any"}</td><td><small>UDP {csv(entry.udp_ports) || "—"}</small><small>TCP {csv(entry.tcp_ports) || "—"}</small></td><td>{titleCase(entry.route_profile)}</td><td><StatusBadge value={entry.enabled} /></td><td>{canWrite && <button className="text-button" onClick={() => setEditing(entry)}>Edit</button>}</td></tr>)}</DataTable> : <EmptyState title="No routing profiles" detail="Add a game profile to publish the first client manifest." />}</section>
+    {editing !== undefined && <CatalogDialog entry={editing} busy={busy} onClose={() => setEditing(undefined)} onSave={save} />}
+  </>;
+}
+
 type Subscription = {
   id: string;
   user_id: string;
@@ -1205,7 +1272,7 @@ function App() {
   if (!admin) return <Login onLogin={setAdmin} />;
   const visibleGroups = navGroups.map((group) => ({ ...group, items: group.items.filter((item) => hasRoleAccess(admin.role, item.access)) })).filter((group) => group.items.length > 0);
   const currentItem = navGroups.flatMap((group) => group.items).find((item) => item.id === view);
-  const titles: Record<View, string> = { overview: "Overview", alerts: "Alerts", beta: "Closed beta", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
+  const titles: Record<View, string> = { overview: "Overview", alerts: "Alerts", beta: "Closed beta", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", catalog: "Game catalog", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
   function navigate(next: View) { setView(next); setMobileNav(false); }
 
   return <div className={`admin-shell ${mobileNav ? "nav-open" : ""}`}>
@@ -1227,6 +1294,7 @@ function App() {
         {view === "user-detail" && <UserDetailPage userId={selectedUser} refresh={refresh} admin={admin} onBack={() => navigate("users")} onAction={setAction} />}
         {view === "sessions" && <SessionsPage refresh={refresh} onSelect={(id) => { setSelectedUser(id); navigate("user-detail"); }} />}
         {view === "plans" && <PlansPage refresh={refresh} admin={admin} onAction={setAction} onRefresh={refreshPage} />}
+        {view === "catalog" && <CatalogPage refresh={refresh} admin={admin} onAction={setAction} onRefresh={refreshPage} />}
         {view === "subscriptions" && <SubscriptionsPage refresh={refresh} admin={admin} onAction={setAction} onRefresh={refreshPage} />}
         {view === "nodes" && <NodesPage refresh={refresh} admin={admin} onAction={setAction} onRefresh={refreshPage} />}
         {view === "route-groups" && <RouteGroupsPage refresh={refresh} admin={admin} onAction={setAction} onRefresh={refreshPage} />}

@@ -71,6 +71,9 @@ contextBridge.exposeInMainWorld(
       plans: () => ipcRenderer.invoke("payments:plans"),
       checkout: (planId) => ipcRenderer.invoke("payments:checkout", { planId }),
     },
+    catalog: {
+      games: () => ipcRenderer.invoke("catalog:games"),
+    },
 
     apps: {
       list() {
