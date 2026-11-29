@@ -104,7 +104,10 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
           await service.connect({
             generation,
             applicationPaths,
-            authorization,
+            authorization: { ...authorization, multipath: {
+              ...authorization.multipath,
+              relays: authorization.paths.map((path) => path.node.endpoint),
+            } },
           });
           activeGeneration = generation;
           state = {

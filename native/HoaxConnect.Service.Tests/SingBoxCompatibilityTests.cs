@@ -19,11 +19,11 @@ public sealed class SingBoxCompatibilityTests
             [
                 new TunnelAuthorization("198.51.100.20:51820", peer.PublicKey, "10.88.0.2", ["1.1.1.1"], DateTimeOffset.UtcNow.AddMinutes(5)),
                 new TunnelAuthorization("198.51.100.21:51820", peer.PublicKey, "10.89.0.2", ["1.1.1.1"], DateTimeOffset.UtcNow.AddMinutes(5))
-            ]);
+            ], new MultipathAuthorization(Guid.NewGuid().ToString(), Convert.ToBase64String(new byte[32]), ["198.51.100.20:45921", "198.51.100.21:45921"]));
         var path = Path.Combine(Path.GetTempPath(), $"hc-config-{Guid.NewGuid():N}.json");
         try
         {
-            await File.WriteAllTextAsync(path, SingBoxConfigBuilder.Build(request, identity));
+            await File.WriteAllTextAsync(path, SingBoxConfigBuilder.Build(request, identity, 45921));
             var start = new ProcessStartInfo(executable, $"check -c \"{path}\"")
             {
                 UseShellExecute = false,

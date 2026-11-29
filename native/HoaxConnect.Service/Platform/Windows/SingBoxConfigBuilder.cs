@@ -9,22 +9,23 @@ public static class SingBoxConfigBuilder
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    public static string Build(ConnectRequest request, TunnelIdentity identity)
+    public static string Build(ConnectRequest request, TunnelIdentity identity, int multipathPort)
     {
         if (request.Authorizations.Count is < 2 or > 5)
             throw new InvalidDataException("Two to five independent entry paths are required.");
         if (request.Authorizations.Any(item => item.DnsServers.Count == 0))
             throw new InvalidDataException("At least one VPN DNS server is required.");
-        var endpointTags = request.Authorizations.Select((_, index) => $"wg-{index}").ToArray();
-        var endpoints = request.Authorizations.Select((authorization, index) =>
+        foreach (var authorization in request.Authorizations) ParseEndpoint(authorization.Endpoint);
+        var endpointTags = new[] { "wg-multipath" };
+        var endpoints = request.Authorizations.Take(1).Select((authorization, index) =>
         {
-            var (host, port) = ParseEndpoint(authorization.Endpoint);
+            var host = "127.0.0.1"; var port = multipathPort;
             var assignedAddress = authorization.AssignedAddress.Contains('/')
                 ? authorization.AssignedAddress
                 : authorization.AssignedAddress + (authorization.AssignedAddress.Contains(':') ? "/128" : "/32");
             return new
             {
-                type = "wireguard", tag = endpointTags[index], system = false,
+                type = "wireguard", tag = endpointTags[0], system = false,
                 address = new[] { assignedAddress }, private_key = identity.PrivateKey,
                 peers = new object[] { new { address = host, port,
                     public_key = authorization.ServerPublicKey,
@@ -35,7 +36,7 @@ public static class SingBoxConfigBuilder
         var dnsAddress = request.Authorizations[0].DnsServers[0];
         if (!IPAddress.TryParse(dnsAddress, out _)) throw new InvalidDataException("VPN DNS server is invalid.");
         var dnsServers = new[] { new { type = "udp", tag = "vpn-dns-0", server = dnsAddress,
-            server_port = 53, detour = "multi-entry" } };
+            server_port = 53, detour = "wg-multipath" } };
 
         var config = new
         {
@@ -63,9 +64,7 @@ public static class SingBoxConfigBuilder
             },
             outbounds = new object[] {
                 new { type = "direct", tag = "direct" },
-                new { type = "urltest", tag = "multi-entry", outbounds = endpointTags,
-                    url = "https://cp.cloudflare.com/generate_204", interval = "3s",
-                    tolerance = 20, idle_timeout = "30s", interrupt_exist_connections = true }
+                new { type = "selector", tag = "multi-entry", outbounds = endpointTags, interrupt_exist_connections = true }
             },
             route = new
             {

@@ -14,6 +14,7 @@ function fixture(): RouteGroup {
     interfaceName: `hcr${groupId.replace(/-/g, "").slice(0, 11)}`,
     linkAddress: "10.253.17.2/24", gatewayLinkIp: "10.253.17.1",
     gatewayEndpoint: "192.0.2.22:51820", linkPort: 51830, routingTable: 20101,
+    multipathRelayPort: 51831, gatewayClientPort: 51820, multipathSessions: [],
     clientCidr: "10.143.0.0/24", gatewayPublicKey: key("A"),
     peers: [{ nodeId: randomUUID(), publicKey: key("B"),
       linkIp: "10.253.17.2", clientCidr: "10.143.0.0/24" }] };

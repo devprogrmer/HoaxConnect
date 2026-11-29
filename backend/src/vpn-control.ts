@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 
 import { ApiError } from "./errors.js";
@@ -13,6 +13,7 @@ export type VpnAuthorization = {
 export type VpnMultiAuthorization = {
   connection_group_id: string;
   paths: VpnAuthorization[];
+  multipath: { session_id: string; key: string; relay_port: number };
   lease_expires_at: string;
 };
 
@@ -286,7 +287,9 @@ export async function authorizeVpnMultiSession(
     throw new ApiError(409, "VPN_CONCURRENT_LIMIT", "The concurrent VPN session limit is reached.");
   }
   await revokeVpnSessions(client, { deviceId: auth.deviceId }, "multi_entry_reconfigured");
-  const candidates = await client.query<NodeRow & { priority: number; route_group_id: string }>(
+  const candidates = await client.query<NodeRow & { priority: number; route_group_id: string;
+    gateway_id: string; gateway_public_key: string; gateway_tunnel_cidr: string;
+    gateway_dns_servers: string[]; gateway_config_version: string; relay_port: number }>(
     `WITH chosen_group AS (
        SELECT g.id FROM vpn_route_groups g
        WHERE g.enabled = true AND g.phase = 'active'
@@ -304,14 +307,23 @@ export async function authorizeVpnMultiSession(
      )
      SELECT n.id,n.public_endpoint,n.public_key,n.tunnel_cidr::text,
        ARRAY(SELECT host(value) FROM unnest(n.dns_servers) AS value) AS dns_servers,
-       n.agent_config_version::text,e.priority,g.id AS route_group_id
+       n.agent_config_version::text,e.priority,g.id AS route_group_id,
+       gateway.id AS gateway_id,gateway.public_key AS gateway_public_key,
+       gateway.tunnel_cidr::text AS gateway_tunnel_cidr,
+       ARRAY(SELECT host(value) FROM unnest(gateway.dns_servers) AS value) AS gateway_dns_servers,
+       gateway.agent_config_version::text AS gateway_config_version,g.link_port + 1 AS relay_port
      FROM chosen_group chosen JOIN vpn_route_groups g ON g.id = chosen.id
+     JOIN vpn_nodes gateway ON gateway.id = g.gateway_node_id
      JOIN vpn_route_group_entries e ON e.group_id = g.id
      JOIN vpn_nodes n ON n.id = e.entry_node_id
      WHERE n.enabled = true AND n.status = 'online'
        AND n.last_seen_at > now() - interval '90 seconds'
        AND n.current_peers < n.capacity_peers
        AND n.tunnel_cidr IS NOT NULL AND n.listen_port IS NOT NULL
+       AND gateway.enabled = true AND gateway.status = 'online'
+       AND gateway.last_seen_at > now() - interval '90 seconds'
+       AND gateway.tunnel_cidr IS NOT NULL AND gateway.listen_port IS NOT NULL
+       AND g.link_port < 65535
      ORDER BY e.priority, n.load_percent, n.current_peers
      LIMIT $1 FOR UPDATE OF n SKIP LOCKED`, [input.pathCount]);
   if (candidates.rowCount !== input.pathCount ||
@@ -320,33 +332,40 @@ export async function authorizeVpnMultiSession(
       "The requested number of healthy Iran entry paths is not available in one active route group.");
   }
   const connectionGroupId = randomUUID();
-  const authorizations: VpnAuthorization[] = [];
-  for (const selected of candidates.rows) {
-    const address = await client.query<{ assigned_ip: string }>(
+  const multipathKey = randomBytes(32);
+  const gateway = candidates.rows[0]!;
+  const address = await client.query<{ assigned_ip: string }>(
       `SELECT host(network($1::cidr)::inet + candidate.host_index::bigint) AS assigned_ip
        FROM generate_series(2::bigint,
          ((1::bigint << (32 - masklen($1::cidr))) - 2)::bigint) AS candidate(host_index)
        WHERE NOT EXISTS (SELECT 1 FROM vpn_sessions s WHERE s.vpn_node_id = $2
          AND s.assigned_ip = network($1::cidr)::inet + candidate.host_index::bigint
          AND s.status IN ${liveStatuses} AND s.lease_expires_at > now())
-       ORDER BY candidate.host_index LIMIT 1`, [selected.tunnel_cidr, selected.id]);
-    if (!address.rows[0]) throw new ApiError(503, "VPN_ADDRESS_POOL_EXHAUSTED", "A VPN node address pool is exhausted.");
-    const peer = await client.query<{ id: string }>(`INSERT INTO vpn_peers
+       ORDER BY candidate.host_index LIMIT 1`, [gateway.gateway_tunnel_cidr, gateway.gateway_id]);
+  if (!address.rows[0]) throw new ApiError(503, "VPN_ADDRESS_POOL_EXHAUSTED", "The Turkey gateway address pool is exhausted.");
+  const peer = await client.query<{ id: string }>(`INSERT INTO vpn_peers
       (user_id,device_id,subscription_id,vpn_node_id,public_key,assigned_ip,status,config_version)
       VALUES ($1,$2,$3,$4,$5,$6,'pending',$7) RETURNING id`,
-      [auth.userId,auth.deviceId,entitlement.id,selected.id,input.clientPublicKey,
-        address.rows[0].assigned_ip,Number(selected.agent_config_version)]);
-    const session = await client.query<{ id: string; lease_expires_at: Date }>(`INSERT INTO vpn_sessions
+      [auth.userId,auth.deviceId,entitlement.id,gateway.gateway_id,input.clientPublicKey,
+        address.rows[0].assigned_ip,Number(gateway.gateway_config_version)]);
+  const session = await client.query<{ id: string; lease_expires_at: Date }>(`INSERT INTO vpn_sessions
       (user_id,device_id,auth_session_id,subscription_id,vpn_node_id,vpn_peer_id,
-       client_public_key,assigned_ip,status,config_version,lease_expires_at,connection_group_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'provisioning',$9,now() + interval '5 minutes',$10)
+       client_public_key,assigned_ip,status,config_version,lease_expires_at,connection_group_id,
+       route_group_id,multipath_key)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'provisioning',$9,now() + interval '5 minutes',$10,$11,$12)
       RETURNING id,lease_expires_at`, [auth.userId,auth.deviceId,auth.sessionId,entitlement.id,
-        selected.id,peer.rows[0]!.id,input.clientPublicKey,address.rows[0].assigned_ip,
-        Number(selected.agent_config_version),connectionGroupId]);
-    authorizations.push(result({ ...selected, vpn_session_id: session.rows[0]!.id,
-      assigned_ip: address.rows[0].assigned_ip, lease_expires_at: session.rows[0]!.lease_expires_at }));
-  }
+        gateway.gateway_id,peer.rows[0]!.id,input.clientPublicKey,address.rows[0].assigned_ip,
+        Number(gateway.gateway_config_version),connectionGroupId,gateway.route_group_id,multipathKey]);
+  const authorizations = candidates.rows.map((entry): VpnAuthorization => ({
+    vpn_session_id: session.rows[0]!.id,
+    node: { id: entry.id, endpoint: entry.public_endpoint.replace(/:\d+$/, `:${entry.relay_port}`),
+      public_key: gateway.gateway_public_key },
+    client: { assigned_ip: address.rows[0]!.assigned_ip, dns_servers: gateway.gateway_dns_servers },
+    lease_expires_at: session.rows[0]!.lease_expires_at.toISOString(),
+  }));
   return { connection_group_id: connectionGroupId, paths: authorizations,
+    multipath: { session_id: connectionGroupId, key: multipathKey.toString("base64"),
+      relay_port: gateway.relay_port },
     lease_expires_at: authorizations[0]!.lease_expires_at };
 }
 

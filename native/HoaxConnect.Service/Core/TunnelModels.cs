@@ -12,10 +12,13 @@ public sealed record TunnelAuthorization(
 public sealed record ConnectRequest(
     string Generation,
     IReadOnlyList<string> ApplicationPaths,
-    IReadOnlyList<TunnelAuthorization> Authorizations)
+    IReadOnlyList<TunnelAuthorization> Authorizations,
+    MultipathAuthorization Multipath)
 {
     public DateTimeOffset LeaseExpiresAt => Authorizations.Min(item => item.LeaseExpiresAt);
 }
+
+public sealed record MultipathAuthorization(string SessionId, string Key, IReadOnlyList<string> Relays);
 
 public sealed record TunnelStatus(
     [property: JsonPropertyName("status")] string Status,
