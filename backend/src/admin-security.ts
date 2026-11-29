@@ -42,6 +42,7 @@ export const ADMIN_PERMISSIONS = [
   "providers.status.read",
   "providers.secrets.write",
   "telemetry.read",
+  "operations.emergency",
 ] as const;
 
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];

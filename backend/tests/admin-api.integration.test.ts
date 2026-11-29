@@ -304,6 +304,70 @@ test(
 );
 
 test(
+  "emergency stop is superadmin-only, confirmation-gated, and audited",
+  integrationOptions,
+  async () => {
+    const support = await login("support");
+    const denied = await app.inject({
+      method: "POST",
+      url: "/api/v1/admin/operations/emergency-stop",
+      headers: requestHeaders({
+        cookie: support.cookie,
+        "x-csrf-token": support.csrf,
+      }),
+      payload: {
+        confirmation: "STOP_ALL_VPN_TRAFFIC",
+        reason: "incident containment drill",
+      },
+    });
+    assert.equal(denied.statusCode, 403, denied.body);
+
+    const superadmin = await login("superadmin");
+    const unconfirmed = await app.inject({
+      method: "POST",
+      url: "/api/v1/admin/operations/emergency-stop",
+      headers: requestHeaders({
+        cookie: superadmin.cookie,
+        "x-csrf-token": superadmin.csrf,
+      }),
+      payload: {
+        confirmation: "stop",
+        reason: "incident containment drill",
+      },
+    });
+    assert.equal(unconfirmed.statusCode, 400, unconfirmed.body);
+
+    const stopped = await app.inject({
+      method: "POST",
+      url: "/api/v1/admin/operations/emergency-stop",
+      headers: requestHeaders({
+        cookie: superadmin.cookie,
+        "x-csrf-token": superadmin.csrf,
+      }),
+      payload: {
+        confirmation: "STOP_ALL_VPN_TRAFFIC",
+        reason: "incident containment drill",
+      },
+    });
+    assert.equal(stopped.statusCode, 200, stopped.body);
+    assert.equal(typeof stopped.json().data.sessions_revoked, "number");
+
+    const audit = await pool.query(
+      `SELECT action, reason, metadata
+       FROM admin_audit_logs
+       WHERE admin_email = $1 AND action = 'operations.emergency_stop'
+       ORDER BY id DESC LIMIT 1`,
+      [roleEmails.superadmin],
+    );
+    assert.equal(audit.rows[0]?.reason, "incident containment drill");
+    assert.equal(
+      audit.rows[0]?.metadata?.confirmation,
+      "STOP_ALL_VPN_TRAFFIC",
+    );
+  },
+);
+
+test(
   "updating a missing plan returns not found instead of creating it",
   integrationOptions,
   async () => {
