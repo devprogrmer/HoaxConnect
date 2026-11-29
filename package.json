@@ -1,7 +1,7 @@
 {
   "name": "hoaxconnect",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.5.0",
   "description": "Windows gaming network diagnostics and VPN client",
   "author": "HoaxConnect",
   "type": "module",
@@ -22,7 +22,8 @@
     "test:device-ui": "node --import ./backend/node_modules/tsx/dist/loader.mjs scripts/test-device-reporting.mjs",
     "test:vpn-ui": "node --test scripts/tests/real-vpn-ui.test.mjs",
     "test:i18n": "node --test scripts/tests/i18n.test.mjs",
-    "test:update-artifacts": "node --test scripts/tests/verify-windows-update.test.mjs scripts/tests/measure-windows-update.test.mjs"
+    "test:update-artifacts": "node --test scripts/tests/verify-windows-update.test.mjs scripts/tests/measure-windows-update.test.mjs",
+    "validate:game-field": "node scripts/validate-game-field-reports.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

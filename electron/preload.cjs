@@ -247,6 +247,15 @@ contextBridge.exposeInMainWorld(
           "game:scan"
         );
       },
+      fieldStart(input) {
+        return ipcRenderer.invoke("game:field-start", input);
+      },
+      fieldStatus() {
+        return ipcRenderer.invoke("game:field-status");
+      },
+      fieldFinish() {
+        return ipcRenderer.invoke("game:field-finish");
+      },
     },
 
     updater: {
