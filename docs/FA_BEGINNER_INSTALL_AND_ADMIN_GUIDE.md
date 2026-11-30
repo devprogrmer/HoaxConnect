@@ -41,8 +41,8 @@ cd /opt
 git clone https://github.com/devprogrmer/HoaxConnect.git
 cd HoaxConnect
 git fetch --all --prune
-git checkout codex/iran-turkey-path-probes
-git pull --ff-only
+git checkout main
+git pull --ff-only origin main
 git rev-parse HEAD
 ```
 
@@ -81,10 +81,10 @@ test -n "$HC_API" && docker exec -it "$HC_API" node dist/admin-bootstrap.js
 ایمیل و یک رمز منحصربه‌فرد حداقل ۱۶ کاراکتری وارد کنید. این عملیات فقط یک‌بار
 اجرا می‌شود. سپس وارد `https://api.example.com/admin/` شوید.
 
-اگر `/admin/` در استقرار شما 404 است، Admin UI هنوز روی Web root آن دامنه
-منتشر نشده است؛ Backend سالم است اما باید خروجی `npm run build:admin` را پشت
-Nginx در مسیر `/admin/` منتشر کنید. از اجرای پنل Development روی اینترنت
-خودداری کنید.
+نصب‌کنندهٔ فعلی Admin UI و تنظیمات `ADMIN_ALLOWED_ORIGINS` و
+`ADMIN_SECRET_ENCRYPTION_KEY` را خودکار منتشر نمی‌کند. پیش از ورود به پنل،
+مراحل دستی بخش ۲ [README](../README.md) را انجام دهید. از اجرای پنل
+Development روی اینترنت خودداری کنید.
 
 ## 4. ثبت یک VPN Node در پنل
 
@@ -126,8 +126,7 @@ ip route show default
 
 ```bash
 cd /opt
-git clone --branch codex/iran-turkey-path-probes \
-  https://github.com/devprogrmer/HoaxConnect.git
+git clone https://github.com/devprogrmer/HoaxConnect.git
 cd /opt/HoaxConnect
 cp deploy/vpn-node.env.example deploy/vpn-node.env
 chmod 600 deploy/vpn-node.env
@@ -261,7 +260,7 @@ Region انتخابی را به Backend می‌فرستد. Backend میان چن
 | VPN nodes | ثبت Node، CIDR/Port، Enrollment و سلامت Agent |
 | Route groups | طراحی، Stage، Preflight، Activate و Disable تونل |
 | Audit & access | سابقهٔ تغییرات ادمین و دلیل هر عملیات |
-| Integrations | Credentialهای Zarinpal و sms.ir؛ فقط Secret واقعی وارد شود |
+| Integrations | Credentialهای Zarinpal، sms.ir و OpenAI؛ فقط Secret واقعی وارد شود |
 | Admin accounts | ساخت اپراتور و نقش‌های Superadmin/Admin/Support/Read-only |
 
 ## 11. تست اولین اتصال
