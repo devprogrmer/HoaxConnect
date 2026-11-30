@@ -2117,3 +2117,64 @@ html[dir="rtl"] .loginCard,
 html[dir="rtl"] .inputGroup {
   direction: rtl;
 }
+
+/* Keep route controls and field evidence readable in the desktop client. */
+.connectPanel > .field {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin: 22px 0 16px;
+  color: #aab6c3;
+  text-align: left;
+}
+.connectPanel > .field > span,
+.fieldValidationBox .field > span {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .06em;
+}
+.connectPanel > .field select,
+.fieldValidationBox .field input,
+.fieldValidationBox .field select {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #303d48;
+  border-radius: 8px;
+  background: #111820;
+  color: #e8f2ed;
+  font: inherit;
+  font-size: 12px;
+}
+.connectPanel > .field select:focus-visible,
+.fieldValidationBox .field input:focus-visible,
+.fieldValidationBox .field select:focus-visible {
+  outline: 2px solid #6fe5a5;
+  outline-offset: 2px;
+}
+.nativeHint {
+  margin: 16px 0;
+  color: #a6b4c1;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.fieldValidationBox {
+  display: grid;
+  gap: 12px;
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid #27362f;
+  border-radius: 10px;
+  background: #101a16;
+  color: #edf7f1;
+}
+.fieldValidationBox h3 { margin: 0; font-size: 17px; }
+.fieldValidationBox p,
+.fieldValidationBox small { margin: 0; line-height: 1.6; color: #acbdb3; }
+.fieldValidationBox .field { display: grid; gap: 6px; min-width: 0; }
+.fieldValidationBox .secondaryButton { width: 100%; min-height: 40px; }
+@media (max-width: 700px) {
+  .connectPanel { padding: 20px; }
+  .fieldValidationBox { padding: 14px; }
+}
