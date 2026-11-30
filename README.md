@@ -50,34 +50,11 @@ curl -fsS https://api.example.com/api/v1/health/ready
 
 ### ۲. فعال‌کردن ورود Admin روی سرور کنترل
 
-**محدودیت نسخهٔ فعلی:** `install.sh` فقط API/PostgreSQL و Nginx کنترل را نصب
-می‌کند؛ فایل‌های Admin را منتشر نمی‌کند. همچنین `ADMIN_ALLOWED_ORIGINS` و
-`ADMIN_SECRET_ENCRYPTION_KEY` در env ساخته‌شده به‌صورت خودکار نیستند. تا انجام
-مراحل زیر، صفحهٔ `/admin/` و ذخیرهٔ کلید AI/پرداخت آماده نیستند.
-
-در `/etc/hoaxconnect/backend.env` با `sudoedit` این دو خط را اضافه کنید؛
-مقدار کلید را با خروجی `openssl rand -base64 32` که روی **همین سرور** اجرا
-می‌کنید جایگزین کنید و در جای امن نگه دارید. خود کلید را در README ننویسید:
-
-```dotenv
-ADMIN_ALLOWED_ORIGINS=https://api.example.com
-ADMIN_SECRET_ENCRYPTION_KEY=YOUR_UNIQUE_BASE64_32_BYTE_KEY
-```
-
-فایل باید فقط برای root خواندنی بماند. برای اعمال env جدید، کانتینر API را
-بازسازی کنید (صرف `docker restart` متغیر جدید را اعمال نمی‌کند):
-
-```bash
-sudo chmod 600 /etc/hoaxconnect/backend.env
-cd /opt/hoaxconnect/current
-HC_RELEASE_ID=$(basename "$(readlink -f /opt/hoaxconnect/current)")
-sudo env HC_RELEASE_ID="$HC_RELEASE_ID" \
-  HC_RELEASE_DIR="/opt/hoaxconnect/releases/$HC_RELEASE_ID" \
-  HC_ENV_FILE=/etc/hoaxconnect/backend.env \
-  docker compose --project-name hoaxconnect \
-  --env-file /etc/hoaxconnect/backend.env \
-  --file deploy/compose/compose.source.yml up -d --no-deps --force-recreate api
-```
+**محدودیت نسخهٔ فعلی:** نصب‌کننده فایل‌های Admin را منتشر نمی‌کند. تنظیمات
+`JWT_ISSUER`، `JWT_AUDIENCE`، `ADMIN_ALLOWED_ORIGINS` و کلید رمزنگاری Admin
+در env به‌صورت خودکار نوشته و هنگام نصب مجدد حفظ می‌شوند؛ این فایل را با
+سطح دسترسی ۰۶۰۰ نگه دارید و کلید را در چت یا Git منتشر نکنید. تا انتشار
+فایل‌های Admin طبق مراحل زیر، صفحهٔ `/admin/` در دسترس نخواهد بود.
 
 پنل را از کد همان SHA بسازید. برای این قسمت Node.js و npm نسخهٔ سازگار با
 `package.json` لازم است؛ اگر روی میزبان نصب نیست، اول Node.js 22 را نصب کنید.
@@ -115,9 +92,9 @@ test -n "$HC_API" && sudo docker exec -it "$HC_API" node dist/admin-bootstrap.js
 ```
 
 اکنون از `https://api.example.com/admin/` وارد شوید. **هر بار پس از اجرای
-`scripts/update.sh`، پیکربندی Nginx و env را دوباره بررسی کنید**: اسکریپت
-آپدیت فعلی فایل مدیریت‌شدهٔ Nginx و env را می‌نویسد و ممکن است تنظیمات دستی
-Admin و کلید رمزنگاری را بازنویسی کند. تا اصلاح این محدودیت، آپدیت بدون
+`scripts/update.sh`، پیکربندی Nginx را دوباره بررسی کنید**: اسکریپت
+آپدیت فایل مدیریت‌شدهٔ Nginx را می‌نویسد و ممکن است بلاک دستی Admin را
+بازنویسی کند. کلید رمزنگاریِ ساخته‌شده حفظ می‌شود. آپدیت بدون
 پشتیبان‌گیری و بازبینی این دو فایل انجام ندهید.
 
 ### ۳. ثبت Node و نصب Agent؛ روی هر سرور VPN جداگانه

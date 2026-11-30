@@ -109,6 +109,7 @@ test_reinstall_preserves_secrets_and_mode() {
   local first_jwt
   local first_pepper
   local first_recovery_key
+  local first_admin_key
   local first_hash
   local second_hash
 
@@ -127,12 +128,17 @@ test_reinstall_preserves_secrets_and_mode() {
   first_recovery_key="$(
     sed -n 's/^REFRESH_RECOVERY_ENCRYPTION_KEY=//p' "$target"
   )"
+  first_admin_key="$(sed -n 's/^ADMIN_SECRET_ENCRYPTION_KEY=//p' "$target")"
 
   test "${#first_password}" -ge 64
   test "${#first_jwt}" -ge 64
   test "${#first_pepper}" -ge 64
   test "${#first_recovery_key}" -eq 44
   [[ "$first_recovery_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+  [[ "$first_admin_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]
+  hc_assert_equal "https://api.example.com" "$(hc_read_env_value "$target" JWT_ISSUER)"
+  hc_assert_equal "hoaxconnect-desktop" "$(hc_read_env_value "$target" JWT_AUDIENCE)"
+  hc_assert_equal "https://admin.example.com" "$(hc_read_env_value "$target" ADMIN_ALLOWED_ORIGINS)"
 
   first_hash="$(sha256sum "$target" | awk '{print $1}')"
 
@@ -156,6 +162,7 @@ test_reinstall_preserves_secrets_and_mode() {
   hc_assert_equal \
     "$first_recovery_key" \
     "$(sed -n 's/^REFRESH_RECOVERY_ENCRYPTION_KEY=//p' "$target")"
+  hc_assert_equal "$first_admin_key" "$(hc_read_env_value "$target" ADMIN_SECRET_ENCRYPTION_KEY)"
 
   if grep -Fq -- "$first_password" "$HC_TEMPLATE"; then
     hc_test_fail "tracked template contains a generated secret"
