@@ -47,6 +47,8 @@ services:
     restart: unless-stopped
     env_file:
       - ${HC_ENV_FILE:?HC_ENV_FILE is required}
+    environment:
+      HOAXCONNECT_SOURCE_REF: ${HC_RELEASE_ID:?HC_RELEASE_ID is required}
     depends_on:
       postgres:
         condition: service_healthy

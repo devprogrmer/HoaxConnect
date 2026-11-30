@@ -625,6 +625,25 @@ test(
     assert.equal(stored.rowCount, 1);
     assert.notEqual(stored.rows[0]?.token_hash, token);
 
+    const adminSession = await login("admin");
+    const unauthorizedInstall = await app.inject({
+      method: "POST", url: `/api/v1/admin/nodes/${node.id}/provision`,
+      headers: requestHeaders({ cookie: adminSession.cookie, "x-csrf-token": adminSession.csrf }),
+      payload: { ssh_password: "not-a-real-password", host_fingerprint: `SHA256:${"A".repeat(43)}`,
+        reason: "test superadmin-only installation" },
+    });
+    assert.equal(unauthorizedInstall.statusCode, 403, unauthorizedInstall.body);
+    const missingCsrf = await app.inject({
+      method: "POST", url: `/api/v1/admin/nodes/${node.id}/provision`,
+      headers: requestHeaders({ cookie: superadmin.cookie }),
+      payload: { ssh_password: "not-a-real-password", host_fingerprint: `SHA256:${"A".repeat(43)}`,
+        reason: "test CSRF requirement" },
+    });
+    assert.equal(missingCsrf.statusCode, 403, missingCsrf.body);
+    const tokensAfterRejectedInstall = await pool.query(
+      "SELECT id FROM vpn_node_enrollment_tokens WHERE vpn_node_id=$1", [node.id]);
+    assert.equal(tokensAfterRejectedInstall.rowCount, 1);
+
     const cannotClaimOnline = await app.inject({
       method: "PATCH",
       url: `/api/v1/admin/nodes/${node.id}`,
