@@ -161,6 +161,20 @@ test_https_loopback_proxy() {
   hc_nginx_cleanup
 }
 
+test_admin_route_persists_in_https_template() {
+  hc_nginx_setup
+  local rendered
+  rendered="$(hc_render_case https)"
+
+  grep -Fq 'location = /admin {' "$rendered" || return 1
+  grep -Fq 'location ^~ /admin/ {' "$rendered" || return 1
+  grep -Fq 'root /var/lib/hoaxconnect/updates;' "$rendered" || return 1
+  # shellcheck disable=SC2016
+  grep -Fq 'try_files $uri $uri/ /admin/index.html;' "$rendered" || return 1
+
+  hc_nginx_cleanup
+}
+
 test_directory_listing_disabled() {
   hc_nginx_setup
   local rendered
@@ -276,6 +290,7 @@ main() {
     test_acme_routing
     test_http_redirect
     test_https_loopback_proxy
+    test_admin_route_persists_in_https_template
     test_directory_listing_disabled
     test_http_auth_blocked
     test_unrelated_site_preserved
