@@ -6,6 +6,8 @@ on:
     branches:
       - main
       - codex/**
+    tags:
+      - beta/v0.0.1
   pull_request:
 
 permissions:
@@ -189,3 +191,42 @@ jobs:
             "${baseline_blockmap[0]}" \
             "${candidate_blockmap[0]}" \
             25000000
+
+  publish-friends-beta:
+    if: github.ref == 'refs/tags/beta/v0.0.1'
+    needs: [test, backend, update-delta]
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check beta version and reviewed source
+        run: |
+          test "$(node -p "require('./package.json').version")" = 0.0.1
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/download-artifact@v4
+        with:
+          name: HoaxConnect-Windows-x64
+          path: beta-artifacts
+      - name: Verify installer and write checksum
+        run: |
+          test -s beta-artifacts/HoaxConnect-0.0.1-Setup.exe
+          test -s beta-artifacts/HoaxConnect-0.0.1-Setup.exe.blockmap
+          test -s beta-artifacts/latest.yml
+          cd beta-artifacts
+          sha256sum HoaxConnect-0.0.1-Setup.exe > HoaxConnect-0.0.1-Setup.exe.sha256
+      - name: Publish unsigned beta pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: HoaxConnect 0.0.1 Beta
+          prerelease: true
+          make_latest: false
+          body: |
+            Unsigned Windows beta for invited testers only. Windows may warn about the unknown publisher.
+            Download the setup executable and verify its SHA-256 against the accompanying checksum.
+            Install manually; in-app updates are disabled for this beta. This build does not prove live VPN paths.
+          files: |
+            beta-artifacts/HoaxConnect-0.0.1-Setup.exe
+            beta-artifacts/HoaxConnect-0.0.1-Setup.exe.sha256
