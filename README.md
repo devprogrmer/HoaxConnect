@@ -1,14 +1,217 @@
 # HoaxConnect
 
-راهنمای فارسی نصب از صفر، ثبت سرورها، ساخت Route Group و تمام تب‌های پنل:
-[docs/FA_BEGINNER_INSTALL_AND_ADMIN_GUIDE.md](docs/FA_BEGINNER_INSTALL_AND_ADMIN_GUIDE.md)
+## راه‌اندازی بتای بسته؛ از صفر تا اولین اتصال
 
-HoaxConnect contains the backend control plane, React/Electron client source,
-native traffic helper, and transactional deployment tooling for Ubuntu.
+این دستورها برای **یک سرور کنترل، یک سرور ورودی ایران و یک سرور خروجی خارجی**
+روی Ubuntu 22.04/24.04 است. برای آزمون تغییر خودکار مسیر، یک سرور ایران دوم با
+اینترنت و مسیر مستقل اضافه کنید. فعلاً فقط نسخهٔ ویندوز را وارد بتا کنید؛
+[اندروید هنوز VPN عملیاتی ندارد](docs/product/closed-beta-operations.md).
+دستورهای هر بخش را فقط روی سروری که در عنوان آن آمده اجرا کنید. به جای
+`api.example.com`، `YOU@example.com` و IPهای نمونه، مقدارهای خودتان را بگذارید.
+رمز، کلید خصوصی و توکن ثبت Node را در چت یا Git قرار ندهید.
 
-## Stage 2B-B scope
+### ۱. آماده‌کردن سرور کنترل
 
-The portable deployment currently provides:
+رکورد A دامنهٔ `api.example.com` را به IP این سرور وصل کنید و TCP 80 و 443 را
+در فایروال شرکت میزبان باز کنید. روی سرور کنترل (با کاربر دارای `sudo`):
+
+```bash
+sudo apt-get update
+sudo apt-get install -y git curl docker.io docker-compose-plugin nginx certbot python3-certbot-nginx openssl
+sudo systemctl enable --now docker nginx
+cd /opt
+test -d HoaxConnect/.git || sudo git clone https://github.com/devprogrmer/HoaxConnect.git
+cd /opt/HoaxConnect
+sudo git fetch origin main
+sudo git checkout main
+sudo git pull --ff-only origin main
+git rev-parse HEAD
+```
+
+SHA کامل چاپ‌شده را در دستور زیر جای `COMMIT_SHA` بگذارید. برای اولین نصب، از
+شاخهٔ قدیمی `codex/iran-turkey-path-probes` استفاده نکنید؛ کد فعلی روی `main`
+است. نصب‌کننده به دست‌کم ۴ گیگابایت فضای خالی نیاز دارد و قبل از اعمال،
+اعتبارسنجی بدون تغییر انجام می‌دهد:
+
+```bash
+sudo scripts/install.sh --domain api.example.com --email YOU@example.com \
+  --source-ref COMMIT_SHA --admin-origin https://api.example.com --dry-run
+sudo scripts/install.sh --domain api.example.com --email YOU@example.com \
+  --source-ref COMMIT_SHA --admin-origin https://api.example.com
+sudo scripts/status.sh --json
+curl -fsS https://api.example.com/api/v1/health/ready
+```
+
+اگر روی همین سرور سرویس دیگری در TCP 80/443 یا پروژهٔ Compose دیگری با نام
+`hoaxconnect` دارید، پیش از نصب تداخل را بررسی کنید. روی سرور قدیمی HoaxNet
+دستور پاک‌سازی Docker یا حذف Volume اجرا نکنید.
+
+### ۲. فعال‌کردن ورود Admin روی سرور کنترل
+
+**محدودیت نسخهٔ فعلی:** `install.sh` فقط API/PostgreSQL و Nginx کنترل را نصب
+می‌کند؛ فایل‌های Admin را منتشر نمی‌کند. همچنین `ADMIN_ALLOWED_ORIGINS` و
+`ADMIN_SECRET_ENCRYPTION_KEY` در env ساخته‌شده به‌صورت خودکار نیستند. تا انجام
+مراحل زیر، صفحهٔ `/admin/` و ذخیرهٔ کلید AI/پرداخت آماده نیستند.
+
+در `/etc/hoaxconnect/backend.env` با `sudoedit` این دو خط را اضافه کنید؛
+مقدار کلید را با خروجی `openssl rand -base64 32` که روی **همین سرور** اجرا
+می‌کنید جایگزین کنید و در جای امن نگه دارید. خود کلید را در README ننویسید:
+
+```dotenv
+ADMIN_ALLOWED_ORIGINS=https://api.example.com
+ADMIN_SECRET_ENCRYPTION_KEY=YOUR_UNIQUE_BASE64_32_BYTE_KEY
+```
+
+فایل باید فقط برای root خواندنی بماند. برای اعمال env جدید، کانتینر API را
+بازسازی کنید (صرف `docker restart` متغیر جدید را اعمال نمی‌کند):
+
+```bash
+sudo chmod 600 /etc/hoaxconnect/backend.env
+cd /opt/hoaxconnect/current
+HC_RELEASE_ID=$(basename "$(readlink -f /opt/hoaxconnect/current)")
+sudo env HC_RELEASE_ID="$HC_RELEASE_ID" \
+  HC_RELEASE_DIR="/opt/hoaxconnect/releases/$HC_RELEASE_ID" \
+  HC_ENV_FILE=/etc/hoaxconnect/backend.env \
+  docker compose --project-name hoaxconnect \
+  --env-file /etc/hoaxconnect/backend.env \
+  --file deploy/compose/compose.source.yml up -d --no-deps --force-recreate api
+```
+
+پنل را از کد همان SHA بسازید. برای این قسمت Node.js و npm نسخهٔ سازگار با
+`package.json` لازم است؛ اگر روی میزبان نصب نیست، اول Node.js 22 را نصب کنید.
+در مسیر clone `/opt/HoaxConnect`:
+
+```bash
+cd /opt/HoaxConnect
+npm ci
+npm run build:admin
+sudo install -d -m 755 /var/lib/hoaxconnect/updates/admin
+sudo cp -a admin-dist/. /var/lib/hoaxconnect/updates/admin/
+```
+
+در **بلاک HTTPS** فایل
+`/etc/nginx/sites-available/hoaxconnect-control-plane.conf`، پیش از `location /`
+این قطعه را با `sudoedit` قرار دهید:
+
+```nginx
+location ^~ /admin/ {
+    root /var/lib/hoaxconnect/updates;
+    try_files $uri $uri/ /admin/index.html;
+    add_header Cache-Control "no-store" always;
+}
+```
+
+سپس `sudo nginx -t && sudo systemctl reload nginx` و
+`curl -I https://api.example.com/admin/` را اجرا کنید. وضعیت HTTP 200 باید
+برگردد. اولین ادمین را **فقط یک‌بار** با دستور زیر بسازید و رمز یکتای حداقل
+۱۶ کاراکتری را در ورودی تعاملی بدهید:
+
+```bash
+HC_API=$(sudo docker ps -q --filter label=com.docker.compose.project=hoaxconnect \
+  --filter label=com.docker.compose.service=api)
+test -n "$HC_API" && sudo docker exec -it "$HC_API" node dist/admin-bootstrap.js
+```
+
+اکنون از `https://api.example.com/admin/` وارد شوید. **هر بار پس از اجرای
+`scripts/update.sh`، پیکربندی Nginx و env را دوباره بررسی کنید**: اسکریپت
+آپدیت فعلی فایل مدیریت‌شدهٔ Nginx و env را می‌نویسد و ممکن است تنظیمات دستی
+Admin و کلید رمزنگاری را بازنویسی کند. تا اصلاح این محدودیت، آپدیت بدون
+پشتیبان‌گیری و بازبینی این دو فایل انجام ندهید.
+
+### ۳. ثبت Node و نصب Agent؛ روی هر سرور VPN جداگانه
+
+در Admin → **Network → VPN nodes** ابتدا خروجی خارجی و ورودی ایران را با
+کشور، IP عمومی، UDP port و CIDR خصوصی **منحصربه‌فرد** ثبت کنید. نمونه:
+
+| نقش | Country | Public endpoint | Client CIDR | WireGuard address |
+| --- | --- | --- | --- | --- |
+| ایران ۱ | `IR` | `IR1_IP:51820` | `10.88.1.0/24` | `10.88.1.1/24` |
+| ایران ۲ | `IR` | `IR2_IP:51820` | `10.88.2.0/24` | `10.88.2.1/24` |
+| خروجی | `TR` یا `DE`/`NL` | `EXIT_IP:51820` | `10.88.10.0/24` | `10.88.10.1/24` |
+
+بعد برای **هر Node** گزینهٔ **Enroll agent** را بزنید و Node ID و توکن
+یک‌بارمصرف ۱۵دقیقه‌ای همان Node را بردارید. پنل با SSH وارد سرور نمی‌شود؛
+Agent باید یک بار روی تک‌تک سرورها نصب شود. روی هر سرور VPN:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y docker.io docker-compose-plugin nftables wireguard-tools iproute2 git curl
+sudo systemctl enable --now docker
+sudo modprobe wireguard
+echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/90-hoaxconnect-vpn.conf
+sudo sysctl --system
+ip route show default
+cd /opt
+test -d HoaxConnect/.git || sudo git clone https://github.com/devprogrmer/HoaxConnect.git
+cd /opt/HoaxConnect
+sudo git fetch origin main
+sudo git checkout main
+sudo git pull --ff-only origin main
+sudo cp deploy/vpn-node.env.example deploy/vpn-node.env
+sudo chmod 600 deploy/vpn-node.env
+sudoedit deploy/vpn-node.env
+```
+
+در env، `HOAXCONNECT_BACKEND_URL` را دامنهٔ HTTPS،
+`HOAXCONNECT_VPN_NODE_ID` و `HOAXCONNECT_ENROLLMENT_TOKEN` را از پنل،
+`HOAXCONNECT_PUBLIC_ENDPOINT` را IP و پورت **همان Node**،
+`HOAXCONNECT_WG_ADDRESS` را طبق جدول، و
+`HOAXCONNECT_EGRESS_INTERFACE` را نام بعد از `dev` در `ip route show default`
+قرار دهید. قبل از اجرا، UDP 51820 را در فایروال شرکت میزبان و سیستم باز کنید.
+پورت لینک Route Group، مثلاً UDP 51830، روی خروجی هم باید باز باشد.
+
+```bash
+sudo docker compose -f deploy/vpn-node.compose.yml config -q
+sudo docker compose -f deploy/vpn-node.compose.yml up -d --build
+sudo docker compose -f deploy/vpn-node.compose.yml logs --tail 100 vpn-agent
+sudo wg show
+```
+
+بعد از ثبت موفق Agent، خط `HOAXCONNECT_ENROLLMENT_TOKEN=` را از env حذف و
+کانتینر را دوباره بسازید. Volume وضعیت Agent را حذف نکنید:
+
+```bash
+sudo sed -i '/^HOAXCONNECT_ENROLLMENT_TOKEN=/d' deploy/vpn-node.env
+sudo docker compose -f deploy/vpn-node.compose.yml up -d --force-recreate
+```
+
+### ۴. ساخت لینک و آزمون کلاینت ویندوز
+
+وقتی همهٔ Nodeها در پنل Online شدند، در **Network → Route groups → Add
+group** خروجی و ورودی‌های ایران را انتخاب کنید. برای لینک یک `/24` یکتا، مثلاً
+`10.253.17.0/24`، و UDP port خروجی، مثلاً `51830`، وارد کنید. ترتیب دکمه‌ها:
+**Check health → Stage → Check health (handshake تازه) → Activate**.
+Online بودن Agent به تنهایی عبور ترافیک را ثابت نمی‌کند.
+
+از اجرای سبز workflow **Windows** در GitHub Actions، artifact با نام
+`HoaxConnect-Windows-x64` را دانلود و فایل Setup را روی Windows 10/11
+آزمایشی نصب کنید. این artifact تستی، انتشار عمومیِ امضاشده نیست. یک حساب و
+اشتراک آزمایشی معتبر لازم است. برنامهٔ آزمایشی را برای routing انتخاب کنید،
+کشور خروجی را بزنید و Connect کنید. خروجی واقعی TCP/UDP، IP خروجی، `wg show`
+روی Nodeها، و قطع/وصل را بسنجید. برای آزمون سوییچ، ایران دوم را با مسیر مستقل
+اضافه و افت کنترل‌شدهٔ مسیر اول را ثبت کنید. اتصال‌های TCP موجود ممکن است
+در لحظهٔ تغییر مسیر قطع و دوباره برقرار شوند؛ حفظ بی‌وقفهٔ هر Session تضمین
+نشده است.
+
+### ۵. بتا، نگهداری و قابلیت‌های اختیاری
+
+پس از اثبات ترافیک واقعی، ۱۰ تا ۲۰ کاربر آزمایشی بسازید و کمپین حداقل
+۷روزه را از **Closed beta** آغاز کنید؛ جزئیات و معیارهای حضور در
+[راهنمای بتا](docs/product/closed-beta-operations.md) است. روزانه
+`sudo scripts/status.sh --json` و `sudo scripts/backup.sh` را روی سرور کنترل
+اجرا و نسخهٔ بکاپ را خارج از سرور نگه دارید. بازیابی را در میزبان جداگانه
+تمرین کنید. [راه‌اندازی اختیاری OpenAI](docs/AI_ASSISTANT_SETUP.md) و درگاه
+پرداخت برای نخستین آزمون تونل الزامی نیستند.
+
+جزئیات فیلدهای پنل، خطاها و تونل در
+[راهنمای کامل فارسی](docs/FA_BEGINNER_INSTALL_AND_ADMIN_GUIDE.md) و
+[عملیات Route Group](docs/ROUTE_GROUP_OPERATIONS.md) آمده است. برخی مثال‌های
+قدیمی راهنمای کامل هنوز شاخهٔ آزمایشی را نشان می‌دهند؛ برای نصب جدید همین
+README و SHA از `main` ملاک است.
+
+HoaxConnect contains the backend control plane, Admin UI, React/Electron Windows
+client, VPN node agent, and Ubuntu deployment tooling. The control-plane
+installer currently provides:
 
 - Immutable source releases under `/opt/hoaxconnect/releases`.
 - Docker Compose deployment of the API and PostgreSQL.
@@ -18,9 +221,9 @@ The portable deployment currently provides:
 - Preservation of configuration, releases, backups, and database volume.
 - A guarded disposable-host end-to-end test harness.
 
-Website, Admin Panel, Android, Windows Service, and production desktop
-release/update work belong to later roadmap stages. The authoritative
-Stage 2C scope is Desktop Backend Authentication + Real Device Identity.
+The Admin UI requires the manual publication step above. Android remains an
+incomplete separate effort. A signed public Windows release and physical
+network validation have separate gates.
 
 ## Requirements
 
