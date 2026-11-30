@@ -11,6 +11,7 @@ const autoUpdater = process.platform === "win32"
 
 const fs = require("fs");
 const path = require("path");
+const manualBeta = app.getVersion() === "0.0.1";
 
 let mainWindow = null;
 let registered = false;
@@ -281,6 +282,9 @@ function configureUpdater() {
 }
 
 async function checkForUpdates() {
+  if (manualBeta) {
+    return publishState({ status: "dev", error: "0.0.1 Beta updates are installed manually." });
+  }
   if (!app.isPackaged) {
     return publishState({
       status: "dev",
@@ -311,6 +315,9 @@ async function checkForUpdates() {
 }
 
 async function downloadUpdate() {
+  if (manualBeta) {
+    return publishState({ status: "dev", error: "0.0.1 Beta updates are installed manually." });
+  }
   if (!app.isPackaged) {
     return publishState({
       status: "dev",
@@ -417,7 +424,7 @@ function attachUpdaterWindow(window) {
 
   publishState();
 
-  if (!app.isPackaged) {
+  if (!app.isPackaged || manualBeta) {
     return;
   }
 
