@@ -10,7 +10,8 @@ import type { CommandRunner } from "../src/wireguard.js";
 const key = (c: string) => c.repeat(43) + "=";
 function fixture(): RouteGroup {
   const groupId = randomUUID();
-  return { groupId, configVersion: "1", phase: "staging", role: "entry",
+  return { groupId, configVersion: "1", phase: "staging", transportMode: "wireguard",
+    backpackPeerIp: null, role: "entry",
     interfaceName: `hcr${groupId.replace(/-/g, "").slice(0, 11)}`,
     linkAddress: "10.253.17.2/24", gatewayLinkIp: "10.253.17.1",
     gatewayEndpoint: "192.0.2.22:51820", linkPort: 51830, routingTable: 20101,
@@ -50,6 +51,28 @@ test("staging installs dedicated WG only, and withdrawal removes owned resources
       .map((item: { groupId: string }) => item.groupId), [group.groupId]);
     await transport.withdraw();
     assert.equal(exists, false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("Backpack transport reuses an existing interface and never creates or deletes a second tunnel", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "hc-route-backpack-"));
+  const group = { ...fixture(), transportMode: "backpack" as const,
+    interfaceName: "bp0", backpackPeerIp: "10.10.0.2" };
+  const calls: string[] = [];
+  const runner: CommandRunner = async (file, args) => {
+    calls.push(`${file} ${args.join(" ")}`);
+    return { stdout: "", stderr: "" };
+  };
+  const transport = new RouteTransport(dir, "hcx0", "eth0", runner);
+  try {
+    await transport.reconcile([group]);
+    assert.equal(await transport.health(group), true);
+    assert.ok(calls.includes("ip link show dev bp0"));
+    assert.ok(calls.includes("ping -I bp0 -c 1 -W 2 10.10.0.2"));
+    assert.ok(!calls.some((line) => line.startsWith("wg ")));
+    assert.ok(!calls.some((line) => line === "ip link add dev bp0 type wireguard"));
+    await transport.withdraw();
+    assert.ok(!calls.some((line) => line === "ip link del dev bp0"));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

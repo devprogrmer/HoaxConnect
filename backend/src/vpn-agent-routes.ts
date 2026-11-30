@@ -26,6 +26,14 @@ const heartbeatSchema = z.object({
   capacity_peers: z.number().int().min(1).max(100_000),
   current_peers: z.number().int().min(0).max(100_000),
   load_percent: z.number().min(0).max(100),
+  backpack_links: z.array(z.object({
+    interface_name: z.string().regex(/^[A-Za-z0-9_.-]{1,15}$/),
+    network: z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}\/(?:30|31)$/),
+    local_ip: z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}$/),
+    peer_ip: z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}$/),
+    reachable: z.boolean(),
+    latency_ms: z.number().min(0).max(60_000).nullable(),
+  }).strict()).max(32).default([]),
 }).strict().refine(
   (value) => value.current_peers <= value.capacity_peers,
   { message: "Current peers cannot exceed capacity", path: ["current_peers"] },
@@ -133,7 +141,7 @@ export async function registerVpnAgentRoutes(app: FastifyInstance) {
         `UPDATE vpn_nodes
          SET status = 'online', agent_version = $2, public_endpoint = $3,
              public_key = $4, capacity_peers = $5, current_peers = $6,
-             load_percent = $7, last_agent_ip = $8, last_seen_at = now(),
+             load_percent = $7, backpack_links = $8, last_agent_ip = $9, last_seen_at = now(),
              updated_at = now()
          WHERE id = $1
          RETURNING status::text, agent_config_version::text`,
@@ -145,6 +153,7 @@ export async function registerVpnAgentRoutes(app: FastifyInstance) {
           input.capacity_peers,
           input.current_peers,
           input.load_percent,
+          JSON.stringify(input.backpack_links),
           request.ip,
         ],
       );

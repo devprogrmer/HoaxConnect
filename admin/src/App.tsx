@@ -1054,6 +1054,10 @@ type RouteGroupRecord = {
   id: string; name: string; gateway_node_id: string; entry_node_ids: string[];
   enabled: boolean; config_version: string; phase: string;
   link_cidr: string; link_port: number; failure_reason: string | null;
+  transport_mode: "wireguard" | "backpack";
+  backpack_entry_interface: string | null; backpack_gateway_interface: string | null;
+  backpack_entry_peer: string | null; backpack_gateway_peer: string | null;
+  backpack_tunnel_name: string | null;
 };
 
 function RouteGroupDialog({ group, nodes, busy, onClose, onSave }: {
@@ -1066,21 +1070,62 @@ function RouteGroupDialog({ group, nodes, busy, onClose, onSave }: {
   const [reason, setReason] = useState("");
   const [linkCidr, setLinkCidr] = useState(group?.link_cidr ?? "10.253.17.0/24");
   const [linkPort, setLinkPort] = useState(group?.link_port ?? 51830);
+  const [transportMode, setTransportMode] = useState<"wireguard" | "backpack">(group?.transport_mode ?? "backpack");
+  const [tunnelName, setTunnelName] = useState(group?.backpack_tunnel_name ?? "BackPack route");
+  const [entryInterface, setEntryInterface] = useState(group?.backpack_entry_interface ?? "bp0");
+  const [gatewayInterface, setGatewayInterface] = useState(group?.backpack_gateway_interface ?? "bp0");
+  const [entryPeer, setEntryPeer] = useState(group?.backpack_entry_peer ?? "10.10.0.2");
+  const [gatewayPeer, setGatewayPeer] = useState(group?.backpack_gateway_peer ?? "10.10.0.1");
+  const [candidates, setCandidates] = useState<Array<{ tunnel_name: string; network: string;
+    entry_interface: string; gateway_interface: string; entry_peer: string; gateway_peer: string;
+    healthy: boolean; entry_latency_ms: number | null; gateway_latency_ms: number | null }>>([]);
+  const [discovery, setDiscovery] = useState("");
   const iranNodes = nodes.filter((node) => node.country_code === "IR" && node.status !== "disabled");
   const egressNodes = nodes.filter((node) => node.country_code !== "IR" && node.status !== "disabled");
+  async function discover() {
+    if (!gateway || entries.length !== 1) { setDiscovery("Select exactly one Iran entry and one egress node first."); return; }
+    setDiscovery("Reading live Backpack interfaces from both node agents…");
+    try {
+      const result = await adminApi<{ candidates: typeof candidates }>(`/route-groups/backpack-candidates?entry_node_id=${encodeURIComponent(entries[0]!)}&gateway_node_id=${encodeURIComponent(gateway)}`);
+      setCandidates(result.candidates);
+      setDiscovery(result.candidates.length ? "Select one tested Backpack tunnel below." : "No matching reachable Backpack subnet was reported by both nodes yet.");
+    } catch (error) { setDiscovery(error instanceof Error ? error.message : "Discovery failed."); }
+  }
+  function selectCandidate(candidate: (typeof candidates)[number]) {
+    setTunnelName(candidate.tunnel_name); setEntryInterface(candidate.entry_interface);
+    setGatewayInterface(candidate.gateway_interface); setEntryPeer(candidate.entry_peer);
+    setGatewayPeer(candidate.gateway_peer);
+  }
   return <div className="modal-backdrop"><form className="modal modal-wide" role="dialog" aria-modal="true" onSubmit={(event) => {
     event.preventDefault();
     onSave({ name, gateway_node_id: gateway, entry_node_ids: entries, reason,
-      link_cidr: linkCidr, link_port: linkPort,
+      link_cidr: linkCidr, link_port: linkPort, transport_mode: transportMode,
+      backpack_tunnel_name: transportMode === "backpack" ? tunnelName : null,
+      backpack_entry_interface: transportMode === "backpack" ? entryInterface : null,
+      backpack_gateway_interface: transportMode === "backpack" ? gatewayInterface : null,
+      backpack_entry_peer: transportMode === "backpack" ? entryPeer : null,
+      backpack_gateway_peer: transportMode === "backpack" ? gatewayPeer : null,
       ...(group ? { config_version: group.config_version } : {}) });
   }}>
     <div className="modal-head"><div><span className="eyebrow">NETWORK / TOPOLOGY</span><h2>{group ? "Edit route group" : "Create route group"}</h2></div><button type="button" className="icon-button" title="Close" onClick={onClose}><X size={17} /></button></div>
-    <div className="notice notice-warning">Saving stores topology. Stage prepares WireGuard links; activation requires fresh handshakes from every member.</div>
+    <div className="notice notice-warning">Backpack mode uses an existing tested tunnel such as bp0. HoaxConnect will not create a second WireGuard link or use UDP 51830.</div>
     <label className="field"><span>Group name</span><input value={name} onChange={(event) => setName(event.target.value)} minLength={2} maxLength={120} required /></label>
     <label className="field"><span>Egress gateway</span><select value={gateway} onChange={(event) => setGateway(event.target.value)} required><option value="">Select gateway</option>{egressNodes.map((node) => <option value={node.id} key={node.id}>{node.country_code} · {node.name} · {node.region}</option>)}</select></label>
     <fieldset className="field"><legend>Iran entry nodes, in priority order</legend>{iranNodes.map((node) => <label className="toggle-field" key={node.id}><span><strong>{node.name}</strong><small>{node.region} · {node.public_endpoint}</small></span><input type="checkbox" checked={entries.includes(node.id)} onChange={(event) => setEntries((current) => event.target.checked ? [...current, node.id] : current.filter((id) => id !== node.id))} /></label>)}</fieldset>
+    <label className="field"><span>Node-to-node transport</span><select value={transportMode} onChange={(event) => setTransportMode(event.target.value as "wireguard" | "backpack")}><option value="backpack">Existing Backpack tunnel (recommended)</option><option value="wireguard">Legacy direct WireGuard link</option></select></label>
+    {transportMode === "backpack" && <>
+      <div className="notice notice-info">Enter the interface and opposite-side IP reported by Backpack. For your current GRE example: Iran uses <code>bp0 → 10.10.0.2</code>, Turkey uses <code>bp0 → 10.10.0.1</code>.</div>
+      <button type="button" className="secondary-button" onClick={() => void discover()}>Discover & test Backpack tunnels</button>
+      {discovery && <p className="muted" role="status">{discovery}</p>}
+      {candidates.map((candidate) => <button type="button" className="secondary-button" key={`${candidate.network}-${candidate.entry_interface}`} onClick={() => selectCandidate(candidate)} disabled={!candidate.healthy}>
+        {candidate.healthy ? "Use" : "Unavailable"} · {candidate.network} · {candidate.entry_interface} ↔ {candidate.gateway_interface} · {candidate.entry_latency_ms ?? "—"} ms / {candidate.gateway_latency_ms ?? "—"} ms
+      </button>)}
+      <label className="field"><span>Backpack tunnel name</span><input value={tunnelName} onChange={(event) => setTunnelName(event.target.value)} required /></label>
+      <div className="form-grid"><label className="field"><span>Iran interface</span><input value={entryInterface} onChange={(event) => setEntryInterface(event.target.value)} required /></label><label className="field"><span>Iran → egress peer IP</span><input value={entryPeer} onChange={(event) => setEntryPeer(event.target.value)} required /></label></div>
+      <div className="form-grid"><label className="field"><span>Egress interface</span><input value={gatewayInterface} onChange={(event) => setGatewayInterface(event.target.value)} required /></label><label className="field"><span>Egress → Iran peer IP</span><input value={gatewayPeer} onChange={(event) => setGatewayPeer(event.target.value)} required /></label></div>
+    </>}
     <label className="field"><span>Dedicated private link network (/24)</span><input value={linkCidr} onChange={(event) => setLinkCidr(event.target.value)} required placeholder="10.253.17.0/24" /></label>
-    <label className="field"><span>Egress gateway UDP link port</span><input type="number" min="1" max="65535" value={linkPort} onChange={(event) => setLinkPort(Number(event.target.value))} required /></label>
+    {transportMode === "wireguard" && <label className="field"><span>Egress gateway UDP link port</span><input type="number" min="1" max="65535" value={linkPort} onChange={(event) => setLinkPort(Number(event.target.value))} required /></label>}
     <label className="field"><span>Reason (required)</span><textarea value={reason} onChange={(event) => setReason(event.target.value)} minLength={8} maxLength={500} required rows={2} /></label>
     <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={busy || !gateway || entries.length === 0}>{busy ? "Saving…" : "Save route group"}</button></div>
   </form></div>;
@@ -1150,7 +1195,7 @@ function RouteGroupsPage({ refresh, admin, onAction, onRefresh }: {
           body: jsonBody({ config_version: group.config_version, reason }) });
         staged = true;
       }
-      setAutomaticPhase("Waiting for fresh WireGuard handshakes…");
+      setAutomaticPhase(group.transport_mode === "backpack" ? "Testing the selected Backpack interfaces and peer reachability…" : "Waiting for fresh WireGuard handshakes…");
       ready = false;
       for (let attempt = 0; attempt < 30; attempt++) {
         const check = await adminApi<{ transport_ready: boolean; config_version: string }>(`/route-groups/${group.id}/preflight`);
@@ -1161,7 +1206,7 @@ function RouteGroupsPage({ refresh, admin, onAction, onRefresh }: {
       if (!ready) throw new Error("No fresh handshake from every member; routing was not activated.");
       await adminApi(`/route-groups/${group.id}/activate`, { method: "POST",
         body: jsonBody({ config_version: group.config_version, reason }) });
-      onRefresh("Tunnel activated after fresh handshakes from all nodes.");
+      onRefresh("Route activated after every node reported a healthy transport.");
     } catch (error) {
       if (staged) {
         await adminApi(`/route-groups/${group.id}/disable`, { method: "POST",
@@ -1173,14 +1218,14 @@ function RouteGroupsPage({ refresh, admin, onAction, onRefresh }: {
     } finally { setBusy(false); setAutomaticPhase(""); }
   }
   return <>
-    <PageHeading eyebrow="NETWORK / TOPOLOGY" title="Route groups" description="Prepare Iran-to-egress links for any destination country, check live handshakes, then explicitly activate forwarding." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Add group</button> : undefined} />
+    <PageHeading eyebrow="NETWORK / TOPOLOGY" title="Route groups" description="Client WireGuard terminates on Iran; the selected Backpack interface carries traffic from Iran to the egress node." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Add group</button> : undefined} />
     <section className="section-panel table-panel">{groups.error ? <ErrorNotice message={groups.error} /> : groups.loading && !groups.data ? <LoadingLine /> : groups.data?.items.length ? <DataTable headers={["Group", "Egress gateway", "Iran entries (priority)", "Link", "State", "Version", ""]}>{groups.data.items.map((group) => <tr key={group.id}><td><strong>{group.name}</strong></td><td>{(() => { const node = nodes.data?.items.find((item) => item.id === group.gateway_node_id); return node ? `${node.country_code} · ${node.name}` : group.gateway_node_id; })()}</td><td>{group.entry_node_ids.map((id) => nodes.data?.items.find((node) => node.id === id)?.name ?? id).join(" → ")}</td><td><code>{group.link_cidr}:{group.link_port}</code></td><td><StatusBadge value={group.phase} />{group.failure_reason && <small>{group.failure_reason}</small>}</td><td>{group.config_version}</td><td><button className="text-button" onClick={() => inspect(group.id)}>Check health</button>{canWrite && <><button className="text-button" disabled={busy || group.phase === "active" || group.phase === "staging"} onClick={() => setEditing(group)}>Edit</button>{group.phase === "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "stage")}>Stage</button>}{group.phase === "staging" && <button className="text-button" disabled={busy || !preflight?.transport_ready || preflight.group_id !== group.id} onClick={() => changePhase(group, "activate")}>Activate</button>}{(group.phase === "inactive" || group.phase === "staging") && <button className="text-button" disabled={busy} onClick={() => void autoConnect(group)}>Auto tunnel</button>}{group.phase !== "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "disable")}>Disable</button>}</>}</td></tr>)}</DataTable> : <EmptyState title="No route groups" detail="Register Iran entries and at least one non-Iran egress gateway before creating a topology." />}</section>
     {automaticPhase && <div className="notice notice-info" role="status">{automaticPhase}</div>}
     {preflight && <section className="section-panel">
       <h2>Preflight inventory</h2>
       <p>{preflight.inventory_ready ? "Node inventory is ready for transport planning." : "Node inventory needs attention."}</p>
       <p>{preflight.key_exchange_ready ? "Each member has published a route key for the current topology version." : "Route key exchange is incomplete."}</p>
-      <p>{preflight.transport_ready ? "All nodes reported fresh WireGuard handshakes; activation is available." : "Transport is waiting for fresh handshakes from every member."}</p>
+      <p>{preflight.transport_ready ? "All nodes reported a healthy route transport; activation is available." : "Transport is waiting for a healthy interface and reachable peer on every member."}</p>
       {preflight.findings.map((item, index) => <p key={index}><code>{item.node_id}</code>: {item.code}</p>)}
     </section>}
     {editing !== undefined && (nodes.data ? <RouteGroupDialog group={editing} nodes={nodes.data.items} busy={busy} onClose={() => setEditing(undefined)} onSave={save} /> : <ErrorNotice message={nodes.error || "Loading nodes…"} />)}

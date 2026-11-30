@@ -5,6 +5,7 @@ import { ensureRouteLinkKey } from "./route-link-key.js";
 import { Reconciler } from "./reconciler.js";
 import { RouteTransport } from "./route-transport.js";
 import { LinuxWireGuardAdapter } from "./wireguard.js";
+import { discoverBackpackLinks } from "./backpack-discovery.js";
 
 const agentVersion = "0.1.0";
 const delay = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -48,16 +49,18 @@ async function run() {
           const healthy = await transport.health(group);
           if (group.phase === "active" && !healthy) await transport.withdraw();
           await client.reportRouteGroup(group.groupId, group.configVersion, healthy,
-            healthy ? "wireguard-handshake-fresh" : "wireguard-handshake-missing");
+            healthy ? `${group.transportMode}-transport-ready` : `${group.transportMode}-transport-unhealthy`);
         }
       } catch (transportError) {
         await transport.withdraw().catch(() => undefined);
         throw transportError;
       }
       const snapshot = await adapter.snapshot();
+      const backpackLinks = await discoverBackpackLinks().catch(() => []);
       await client.heartbeat({
         agentVersion, publicEndpoint: config.publicEndpoint, publicKey: snapshot.publicKey,
         capacityPeers: config.capacityPeers, currentPeers: snapshot.currentPeers, loadPercent: 0,
+        backpackLinks,
       });
       process.stdout.write(`${JSON.stringify({ event: "reconciled", peers: snapshot.currentPeers,
         config_version: desired.configVersion })}\n`);
