@@ -1,4 +1,5 @@
 import DeviceReports, { type ReportedDevice } from "./DeviceReports";
+import { OperatorGuide } from "./OperatorGuide";
 import {
   Activity,
   ArrowDownRight,
@@ -55,7 +56,8 @@ type View =
   | "payments"
   | "security"
   | "providers"
-  | "admins";
+  | "admins"
+  | "guide";
 
 type NavItem = { id: View | "audit"; label: string; icon: LucideIcon; access?: string };
 
@@ -74,6 +76,7 @@ type ActionDialogState = {
 };
 
 const navGroups: Array<{ label: string; items: NavItem[] }> = [
+  { label: "راهنما", items: [{ id: "guide", label: "آموزش قدم‌به‌قدم", icon: CircleHelp }] },
   {
     label: "OPERATIONS",
     items: [
@@ -1350,7 +1353,7 @@ function App() {
   if (!admin) return <Login onLogin={setAdmin} />;
   const visibleGroups = navGroups.map((group) => ({ ...group, items: group.items.filter((item) => hasRoleAccess(admin.role, item.access)) })).filter((group) => group.items.length > 0);
   const currentItem = navGroups.flatMap((group) => group.items).find((item) => item.id === view);
-  const titles: Record<View, string> = { overview: "Overview", alerts: "Alerts", beta: "Closed beta", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", catalog: "Game catalog", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
+  const titles: Record<View, string> = { guide: "آموزش قدم‌به‌قدم", overview: "Overview", alerts: "Alerts", beta: "Closed beta", traffic: "Traffic usage", users: "Users", "user-detail": "Account detail", sessions: "Sessions", plans: "Plans", catalog: "Game catalog", subscriptions: "Subscriptions", nodes: "VPN nodes", "route-groups": "Route groups", payments: "Payments", security: "Audit & access", providers: "Integrations", admins: "Admin accounts" };
   function navigate(next: View) { setView(next); setMobileNav(false); }
 
   return <div className={`admin-shell ${mobileNav ? "nav-open" : ""}`}>
@@ -1364,6 +1367,7 @@ function App() {
     <main className="main-area">
       <header className="topbar"><button className="icon-button mobile-menu" title="Open navigation" onClick={() => setMobileNav((value) => !value)}><Menu size={19} /></button><div className="breadcrumbs"><span>HoaxConnect</span><ChevronRight size={14} /><strong>{view === "user-detail" ? "Users" : currentItem?.label || titles[view]}</strong>{view === "user-detail" && <><ChevronRight size={14} /><strong>Account</strong></>}</div><div className="topbar-right"><button className="icon-button" title="Refresh current view" onClick={() => refreshPage()}><RefreshCw size={16} /></button><div className="admin-identity"><span className="avatar">{admin.email.slice(0, 1).toUpperCase()}</span><span><strong>{admin.email}</strong><small>{titleCase(admin.role)}</small></span><ChevronDown size={14} /></div></div></header>
       <div className="content-area">
+        {view === "guide" && <OperatorGuide onNavigate={(next) => navigate(next as View)} />}
         {view === "overview" && <OverviewPage refresh={refresh} onNavigate={navigate} />}
         {view === "alerts" && <AlertsPage refresh={refresh} />}
         {view === "beta" && <BetaPage refresh={refresh} admin={admin} />}
