@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
-import { Client } from "ssh2";
+import ssh2 from "ssh2";
+
+const { Client } = ssh2;
 
 export type ProvisionState = {
   id: string;
@@ -39,7 +41,7 @@ function fingerprint(key: Buffer): string {
   return `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/, "")}`;
 }
 
-function remote(client: Client, script: string): Promise<void> {
+function remote(client: InstanceType<typeof Client>, script: string): Promise<void> {
   return new Promise((resolve, reject) => {
     client.exec("bash -se", (error, channel) => {
       if (error) return reject(error);
@@ -56,7 +58,7 @@ function remote(client: Client, script: string): Promise<void> {
   });
 }
 
-export function probeHost(host: string): Promise<string> {
+export function probeHost(host: string, port = 22): Promise<string> {
   return new Promise((resolve, reject) => {
     const client = new Client();
     let seen = "";
@@ -64,7 +66,7 @@ export function probeHost(host: string): Promise<string> {
     client.on("error", (error) => { if (!seen) { clearTimeout(timer); reject(error); } });
     client.on("close", () => { if (seen) { clearTimeout(timer); resolve(seen); } });
     client.connect({
-      host, port: 22, username: "root", readyTimeout: 8_000,
+      host, port, username: "root", readyTimeout: 8_000,
       hostVerifier: (key: Buffer) => { seen = fingerprint(key); client.end(); return false; },
     });
   });

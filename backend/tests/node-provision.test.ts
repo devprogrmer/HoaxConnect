@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { publicNodeIp, remoteInstaller } from "../src/node-provision.js";
+import ssh2 from "ssh2";
+import { probeHost, publicNodeIp, remoteInstaller } from "../src/node-provision.js";
+
+const { Server } = ssh2;
 
 const node = {
   id: "9ab914e8-f3c0-4f00-8d57-7f8d6be4c96b",
@@ -40,4 +44,22 @@ test("installer rejects unpinned source and invalid shell-facing inputs", () => 
   assert.throws(() => remoteInstaller({ ...node, endpoint: "64.49.15.215:51820\nfoo" },
     "A".repeat(43), sha, "https://api.hoaxnet.ir"), /public IPv4/);
   assert.throws(() => remoteInstaller(node, "A'\nSHELL=bad", sha, "https://api.hoaxnet.ir"), /invalid/);
+});
+
+test("host fingerprint probe observes the SSH key before authentication", async () => {
+  const privateKey = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey
+    .export({ type: "pkcs1", format: "pem" });
+  const server = new Server({ hostKeys: [privateKey] });
+  server.on("connection", (client) => {
+    client.on("authentication", (context) => context.reject());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const key = await probeHost("127.0.0.1", address.port);
+    assert.match(key, /^SHA256:[A-Za-z0-9+/]{43}$/);
+  } finally {
+    server.close();
+  }
 });
