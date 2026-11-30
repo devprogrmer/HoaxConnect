@@ -157,6 +157,21 @@ td small { max-width: 280px; margin-top: 4px; color: #929e98; font-size: 9px; ov
 .notice-error { justify-content: space-between; border-color: #f1d2d4; background: #fff6f6; color: #a74249; }
 .notice-warning { border-color: #f0dfb8; background: #fffaf0; color: #87641e; }
 .notice-info { border-color: #cbe6e4; background: #f0faf9; color: #286e70; }
+.operator-guide { font-family: Tahoma, "Segoe UI", sans-serif; color: var(--ink); }
+.operator-guide header { margin-bottom: 22px; }
+.operator-guide header span { color: var(--green); font-size: 12px; font-weight: 700; }
+.operator-guide h1 { margin: 7px 0; font-size: 25px; }
+.operator-guide header p { color: var(--muted); line-height: 1.9; }
+.guide-layout { display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.guide-layout nav, .guide-layout article { border: 1px solid var(--line); border-radius: 8px; background: white; padding: 16px; }
+.guide-layout nav { display: grid; gap: 5px; }
+.guide-layout nav button { text-align: right; border: 0; border-radius: 5px; background: transparent; color: var(--ink); padding: 11px; line-height: 1.6; }
+.guide-layout nav button.selected { color: var(--green-dark); background: #e9f8f0; font-weight: 700; }
+.guide-layout article h2 { margin: 0 0 17px; font-size: 19px; }
+.guide-layout article ol { padding-right: 24px; padding-left: 0; line-height: 2; }
+.guide-layout article li { padding: 0 3px 12px; }
+.guide-check { padding: 12px; border: 1px solid #cbe6e4; background: #f0faf9; line-height: 1.9; }
+@media (max-width: 720px) { .guide-layout { grid-template-columns: 1fr; } }
 .detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; margin-top: 14px; }
 .detail-grid > .section-panel { overflow: hidden; }
 .profile-panel { padding: 16px; }
