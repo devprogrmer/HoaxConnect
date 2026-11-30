@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isIP } from "node:net";
+import { createReadStream } from "node:fs";
+import { stat, readFile } from "node:fs/promises";
 import ssh2 from "ssh2";
 
 const { Client } = ssh2;
@@ -15,7 +17,20 @@ export type ProvisionState = {
 const jobs = new Map<string, ProvisionState>();
 const activeNodes = new Set<string>();
 const MAX_JOBS = 100;
-const REMOTE_TIMEOUT = 6 * 60_000;
+const REMOTE_TIMEOUT = 25 * 60_000;
+
+export async function assertBundleReady(sourceRef: string): Promise<void> {
+  if (!/^[0-9a-f]{40}$/.test(sourceRef)) throw new Error("Invalid release ref.");
+  const root = process.env.HOAXCONNECT_NODE_BUNDLE_DIR || "/node-bundles";
+  try {
+    const info = await stat(`${root}/${sourceRef}.tar.gz`);
+    const checksum = await readFile(`${root}/${sourceRef}.tar.gz.sha256`, "utf8");
+    if (!info.isFile() || info.size < 1024 || info.size > 2_000_000_000 ||
+      !/^[0-9a-f]{64}\s/.test(checksum)) throw new Error("invalid");
+  } catch {
+    throw new Error(`Node bundle for release ${sourceRef.slice(0, 8)} is unavailable. Run scripts/prepare-node-bundle.sh on the control server.`);
+  }
+}
 
 export function provisionStatus(nodeId: string): ProvisionState | null {
   return jobs.get(nodeId) ?? null;
@@ -58,6 +73,33 @@ function remote(client: InstanceType<typeof Client>, script: string): Promise<vo
   });
 }
 
+async function sendBundle(client: InstanceType<typeof Client>, sourceRef: string, nodeId: string): Promise<string> {
+  const root = process.env.HOAXCONNECT_NODE_BUNDLE_DIR || "/node-bundles";
+  const local = `${root}/${sourceRef}.tar.gz`;
+  const info = await stat(local);
+  if (!info.isFile() || info.size < 1024 || info.size > 2_000_000_000) {
+    throw new Error("Node bundle is missing or exceeds the 2 GB limit.");
+  }
+  const digest = (await readFile(`${local}.sha256`, "utf8")).split(/\s/)[0];
+  if (!digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Node bundle checksum is missing.");
+  const directory = `/tmp/hoaxconnect-install-${nodeId}`;
+  await remote(client, `set -eu\numask 077\nmkdir -p ${quote(directory)}\n`);
+  const target = `${directory}/bundle.tar.gz`;
+  await new Promise<void>((resolve, reject) => {
+    client.sftp((error, sftp) => {
+      if (error) return reject(error);
+      // SSH2 streams directly from disk, keeping the API container's memory bounded.
+      const input = createReadStream(local);
+      const output = sftp.createWriteStream(target, { mode: 0o600 });
+      input.once("error", reject);
+      output.once("error", reject);
+      output.once("close", () => resolve());
+      input.pipe(output);
+    });
+  });
+  return digest;
+}
+
 export function probeHost(host: string, port = 22): Promise<string> {
   return new Promise((resolve, reject) => {
     const client = new Client();
@@ -82,7 +124,7 @@ export type InstallNode = {
   capacity: number;
 };
 
-export function remoteInstaller(node: InstallNode, token: string, sourceRef: string, backendUrl: string): string {
+export function remoteInstaller(node: InstallNode, token: string, sourceRef: string, backendUrl: string, bundleDigest?: string): string {
   if (!/^[0-9a-f]{40}$/.test(sourceRef)) throw new Error("A pinned source commit is required.");
   publicNodeIp(node.endpoint);
   if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(node.id) ||
@@ -98,6 +140,8 @@ export function remoteInstaller(node: InstallNode, token: string, sourceRef: str
   }
   const project = `hcx-${node.id.slice(0, 8)}`;
   const directory = `/opt/hoaxconnect-node/${node.id}`;
+  const bundleDirectory = `/tmp/hoaxconnect-install-${node.id}`;
+  if (bundleDigest && !/^[0-9a-f]{64}$/.test(bundleDigest)) throw new Error("Invalid node bundle digest.");
   const env = [
     `HOAXCONNECT_BACKEND_URL=${backendUrl}`,
     `HOAXCONNECT_VPN_NODE_ID=${node.id}`,
@@ -115,6 +159,23 @@ export function remoteInstaller(node: InstallNode, token: string, sourceRef: str
   return `set -euo pipefail
 umask 077
 test "$(id -u)" -eq 0 || { echo "Root SSH access is required"; exit 2; }
+${bundleDigest ? `
+test "$(sha256sum ${quote(bundleDirectory + "/bundle.tar.gz")} | cut -d ' ' -f1)" = ${quote(bundleDigest)} || { echo "Node bundle checksum mismatch"; exit 3; }
+mkdir -p ${quote(directory)}
+tar -xzf ${quote(bundleDirectory + "/bundle.tar.gz")} -C ${quote(bundleDirectory)}
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  echo "Docker and Compose must be installed on this node before offline provisioning"; exit 4
+fi
+systemctl enable --now docker
+docker load -i ${quote(bundleDirectory + "/image.tar")}
+cp ${quote(bundleDirectory + "/vpn-node.bundle.compose.yml")} ${quote(directory + "/vpn-node.bundle.compose.yml")}
+rm -rf ${quote(bundleDirectory)}
+printf '%s\\n' 'net.ipv4.ip_forward = 1' >/etc/sysctl.d/90-hoaxconnect-vpn.conf
+sysctl -q -p /etc/sysctl.d/90-hoaxconnect-vpn.conf
+EGRESS="$(ip -4 route show default | awk '/default/ {for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')"
+test -n "$EGRESS"
+cd ${quote(directory)}
+` : `
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq git curl nftables wireguard-tools iproute2
@@ -136,22 +197,26 @@ cd ${quote(directory)}
 git fetch -q origin ${quote(sourceRef)}
 git checkout -q --detach ${quote(sourceRef)}
 install -m 0700 -d deploy
-cat >deploy/vpn-node.env <<EOF
+`}
+${bundleDigest ? "cat >vpn-node.env <<EOF" : "cat >deploy/vpn-node.env <<EOF"}
 ${env.join("\n")}
 EOF
-chmod 0600 deploy/vpn-node.env
-trap 'sed -i "/^HOAXCONNECT_ENROLLMENT_TOKEN=/d" deploy/vpn-node.env' EXIT
-docker compose -p ${quote(project)} -f deploy/vpn-node.compose.yml config -q
-docker compose -p ${quote(project)} -f deploy/vpn-node.compose.yml build --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim
-docker compose -p ${quote(project)} -f deploy/vpn-node.compose.yml up -d --no-build
+ENV_FILE=${quote(bundleDigest ? "vpn-node.env" : "deploy/vpn-node.env")}
+COMPOSE_FILE=${quote(bundleDigest ? "vpn-node.bundle.compose.yml" : "deploy/vpn-node.compose.yml")}
+chmod 0600 "$ENV_FILE"
+trap 'sed -i "/^HOAXCONNECT_ENROLLMENT_TOKEN=/d" "$ENV_FILE"' EXIT
+export HOAXCONNECT_NODE_IMAGE_TAG=${quote(sourceRef)}
+docker compose -p ${quote(project)} -f "$COMPOSE_FILE" config -q
+${bundleDigest ? "" : `DOCKER_BUILDKIT=0 COMPOSE_DOCKER_CLI_BUILD=0 docker compose -p ${quote(project)} -f "$COMPOSE_FILE" build --build-arg NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim`}
+docker compose -p ${quote(project)} -f "$COMPOSE_FILE" up -d --no-build
 for i in $(seq 1 90); do
-  CID="$(docker compose -p ${quote(project)} -f deploy/vpn-node.compose.yml ps -q vpn-agent)"
+  CID="$(docker compose -p ${quote(project)} -f "$COMPOSE_FILE" ps -q vpn-agent)"
   if test -n "$CID" && docker exec "$CID" test -s /state/agent-identity.json; then break; fi
   sleep 1
 done
 test -n "\${CID:-}" && docker exec "$CID" test -s /state/agent-identity.json
-sed -i '/^HOAXCONNECT_ENROLLMENT_TOKEN=/d' deploy/vpn-node.env
-docker compose -p ${quote(project)} -f deploy/vpn-node.compose.yml up -d --force-recreate --no-build
+sed -i '/^HOAXCONNECT_ENROLLMENT_TOKEN=/d' "$ENV_FILE"
+docker compose -p ${quote(project)} -f "$COMPOSE_FILE" up -d --force-recreate --no-build
 echo AGENT_ENROLLED
 `;
 }
@@ -169,7 +234,7 @@ export function startProvision(
 ): ProvisionState {
   if (activeNodes.has(node.id)) throw new Error("Installation is already running for this node.");
   const host = publicNodeIp(node.endpoint);
-  const script = remoteInstaller(node, token, sourceRef, backendUrl);
+  remoteInstaller(node, token, sourceRef, backendUrl);
   const job: ProvisionState = {
     id: randomUUID(), nodeId: node.id, phase: "installing",
     error: null, startedAt: new Date().toISOString(),
@@ -194,16 +259,24 @@ export function startProvision(
           hostVerifier: (key: Buffer) => fingerprint(key) === expectedFingerprint,
         });
       });
-      await remote(client, script);
+      const digest = await sendBundle(client, sourceRef, node.id);
+      await remote(client, remoteInstaller(node, token, sourceRef, backendUrl, digest));
       job.phase = "awaiting_heartbeat";
       for (let i = 0; i < 30; i++) {
         if (await onInstalled().catch(() => false)) { job.phase = "online"; break; }
         await new Promise((resolve) => setTimeout(resolve, 2_000));
       }
       if (job.phase !== "online") throw new Error("Agent enrolled but no authenticated heartbeat arrived.");
-    } catch {
+    } catch (error) {
       job.phase = "failed";
-      job.error = "Installation failed. Check SSH access, server disk, Docker and agent logs; generate a fresh enrollment token before retrying.";
+      const message = error instanceof Error ? error.message : "";
+      job.error = /All configured authentication methods failed|authentication failed/i.test(message)
+        ? "SSH password authentication failed. Verify the root password and retry."
+        : message.includes("Docker and Compose must be installed")
+          ? "Docker and Compose are missing on this node. Install the host prerequisites, then retry the offline bundle."
+          : message.includes("checksum mismatch")
+            ? "Transferred node bundle checksum did not match. Retry the transfer."
+            : "Installation failed after SSH login. Check node disk, Docker and agent logs; retry with a fresh enrollment token.";
     } finally {
       clearTimeout(timer);
       client.end();

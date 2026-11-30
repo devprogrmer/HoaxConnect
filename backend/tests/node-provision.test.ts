@@ -39,6 +39,19 @@ test("remote installer pins the source, isolates Compose and removes the enrollm
   }
 });
 
+test("offline installer validates the transferred bundle and never fetches GitHub or a registry", () => {
+  const script = remoteInstaller(node, "A".repeat(43), sha, "https://api.hoaxnet.ir", "c".repeat(64));
+  assert.match(script, /sha256sum/);
+  assert.match(script, /docker load -i/);
+  assert.match(script, /vpn-node\.bundle\.compose\.yml/);
+  assert.match(script, /HOAXCONNECT_NODE_IMAGE_TAG=/);
+  assert.doesNotMatch(script, /git clone|git fetch|docker compose.* build|apt-get/);
+  if (process.platform !== "win32") {
+    const parsed = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
+    assert.equal(parsed.status, 0, parsed.stderr);
+  }
+});
+
 test("installer rejects unpinned source and invalid shell-facing inputs", () => {
   assert.throws(() => remoteInstaller(node, "A".repeat(43), "main", "https://api.hoaxnet.ir"), /pinned/);
   assert.throws(() => remoteInstaller({ ...node, endpoint: "64.49.15.215:51820\nfoo" },

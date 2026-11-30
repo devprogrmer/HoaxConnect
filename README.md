@@ -103,6 +103,22 @@ test -n "$HC_API" && sudo docker exec -it "$HC_API" node dist/admin-bootstrap.js
 | خروجی | `TR` یا `DE`/`NL` | `EXIT_IP:51820` | `10.88.10.0/24` | `10.88.10.1/24` |
 
 برای نصب از داخل پنل، روی هر Node گزینهٔ **Install via SSH** را بزنید. پنل
+پیش از اولین نصب هر نسخه، روی سرور کنترل بستهٔ تصویر آماده را می‌سازد:
+
+```bash
+cd /opt/HoaxConnect
+git pull --ff-only origin main
+sudo scripts/prepare-node-bundle.sh
+```
+
+بسته زیر `/var/lib/hoaxconnect/node-bundles` می‌ماند و API آن را با SSH و
+بررسی SHA-256 به Node منتقل می‌کند. روی نود Docker و Compose باید نصب باشند؛
+نود برای دریافت کد و تصویر به GitHub، رجیستری Docker یا npm وصل نمی‌شود.
+اگر نود خام حتی به مخزن بسته‌های سیستم‌عامل هم دسترسی ندارد، Docker و
+Compose را باید ابتدا از بسته‌های سازگار با همان سیستم‌عامل روی آن نصب کرد.
+پس از هر `scripts/update.sh` بسته را برای SHA جدید دوباره بسازید.
+
+پنل
 اثر انگشت کلید SSH همان IP عمومی را نمایش می‌دهد؛ آن را با کنسول شرکت میزبان
 یا `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` روی همان سرور مقایسه
 کنید و فقط بعد از تطبیق، رمز SSH کاربر root را در پنل وارد کنید. این رمز
@@ -110,7 +126,7 @@ test -n "$HC_API" && sudo docker exec -it "$HC_API" node dist/admin-bootstrap.js
 نمی‌شود. SSH روی TCP 22 و دسترسی root با رمز باید از سرور کنترل به Node
 ممکن باشد. سرور مقصد باید Ubuntu/Debian با apt و systemd، فضای کافی برای
 Docker و دسترسی به GitHub، رجیستری ECR و مخزن بسته‌ها داشته باشد. پنل
-پیش‌نیازها را نصب، Agent را با توکن تازه ثبت، توکن را حذف و تا heartbeat
+بسته را منتقل، Agent را با توکن تازه ثبت، توکن را حذف و تا heartbeat
 معتبر صبر می‌کند. اگر نصب ناموفق شد، وضعیت Failed و دلیل کلی در پنل دیده
 می‌شود؛ لاگ سرور مقصد را برای جزئیات بررسی کنید. پورت UDP Node و پورت لینک
 Route Group را در فایروال شرکت میزبان باز کنید.

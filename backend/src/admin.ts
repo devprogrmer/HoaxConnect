@@ -28,7 +28,7 @@ import { revokeVpnSessions } from "./vpn-control.js";
 import { inspectRouteInventory, type InventoryNode } from "./route-group-preflight.js";
 import { failUnhealthyGroups } from "./route-group-transport.js";
 import { catalogEntrySchema } from "./game-catalog.js";
-import { probeHost, provisionStatus, publicNodeIp, remoteInstaller, startProvision } from "./node-provision.js";
+import { assertBundleReady, probeHost, provisionStatus, publicNodeIp, remoteInstaller, startProvision } from "./node-provision.js";
 
 const ADMIN_SESSION_SECONDS = 8 * 60 * 60;
 const ADMIN_COOKIE_NAME = "hc_admin_session";
@@ -1483,6 +1483,8 @@ async function provisionNode(request: FastifyRequest, admin: AdminContext) {
   }
   const sourceRef = process.env.HOAXCONNECT_SOURCE_REF || "";
   if (!/^[0-9a-f]{40}$/.test(sourceRef)) throw conflict("Deployment source commit is unavailable.");
+  try { await assertBundleReady(sourceRef); }
+  catch (error) { throw conflict(error instanceof Error ? error.message : "Node bundle is unavailable."); }
   const backendUrl = config.jwtIssuer;
   if (!/^https:\/\/[A-Za-z0-9.-]+$/.test(backendUrl)) throw conflict("HTTPS Backend origin is required.");
   publicNodeIp(node.public_endpoint);
