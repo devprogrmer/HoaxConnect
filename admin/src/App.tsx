@@ -958,6 +958,7 @@ function NodesPage({ refresh, admin, onAction, onRefresh }: { refresh: number; a
   const [editing, setEditing] = useState<NodeRecord | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [enrollment, setEnrollment] = useState<{ node: NodeRecord; token: string; expires_at: string } | null>(null);
+  const [provisioning, setProvisioning] = useState<NodeRecord | null>(null);
   const canWrite = admin.role === "admin" || admin.role === "superadmin";
   async function createEnrollment(node: NodeRecord) {
     const reason = window.prompt("Reason for creating this one-time enrollment token (at least 8 characters):");
@@ -980,12 +981,73 @@ function NodesPage({ refresh, admin, onAction, onRefresh }: { refresh: number; a
     } finally { setBusy(false); }
   }
   return <>
-    <PageHeading eyebrow="NETWORK / INVENTORY" title="VPN nodes" description="Inventory and agent-reported status. The agent is not deployed by this panel." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Register node</button> : undefined} />
+    <PageHeading eyebrow="NETWORK / INVENTORY" title="VPN nodes" description="Register a node, then install its agent over verified SSH." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Register node</button> : undefined} />
     <div className="notice notice-warning"><Network size={16} /> Online status requires a recent authenticated agent heartbeat; it does not prove that traffic can reach an egress gateway.</div>
-    <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.items.length ? <DataTable headers={["Node", "Location", "Endpoint", "Tunnel", "State", "Peers", "Last report", ""]}>{result.data.items.map((node) => <tr key={node.id}><td><strong>{node.name}</strong><small>{node.hostname}</small></td><td>{node.country_code} · {node.region}{node.city ? ` · ${node.city}` : ""}</td><td><code>{node.public_endpoint}</code></td><td><code>{node.tunnel_cidr}</code><small>UDP {node.listen_port}</small></td><td><StatusBadge value={node.status} /><small>{node.enabled ? "Assignment enabled" : "Assignment disabled"}</small></td><td>{node.current_peers} / {node.capacity_peers}</td><td>{formatDate(node.last_seen_at)}</td><td>{canWrite && <><button className="text-button" onClick={() => setEditing(node)}>Edit</button><button className="text-button" disabled={busy} onClick={() => void createEnrollment(node)}>Enroll agent</button></>}</td></tr>)}</DataTable> : <EmptyState title="No VPN nodes" detail="Registering a node does not deploy an agent or make it available for connection." />}</section>
+    <section className="section-panel table-panel">{result.loading && !result.data ? <LoadingLine /> : result.error ? <ErrorNotice message={result.error} /> : result.data?.items.length ? <DataTable headers={["Node", "Location", "Endpoint", "Tunnel", "State", "Peers", "Last report", ""]}>{result.data.items.map((node) => <tr key={node.id}><td><strong>{node.name}</strong><small>{node.hostname}</small></td><td>{node.country_code} · {node.region}{node.city ? ` · ${node.city}` : ""}</td><td><code>{node.public_endpoint}</code></td><td><code>{node.tunnel_cidr}</code><small>UDP {node.listen_port}</small></td><td><StatusBadge value={node.status} /><small>{node.enabled ? "Assignment enabled" : "Assignment disabled"}</small></td><td>{node.current_peers} / {node.capacity_peers}</td><td>{formatDate(node.last_seen_at)}</td><td>{canWrite && <><button className="text-button" onClick={() => setEditing(node)}>Edit</button><button className="text-button" disabled={busy} onClick={() => void createEnrollment(node)}>Enroll agent</button>{admin.role === "superadmin" && node.status !== "online" && <button className="text-button" onClick={() => setProvisioning(node)}>Install via SSH</button>}</>}</td></tr>)}</DataTable> : <EmptyState title="No VPN nodes" detail="Registering a node does not deploy an agent or make it available for connection." />}</section>
     {enrollment && <section className="section-panel"><h2>One-time agent enrollment</h2><p>Copy these values now. The token expires {formatDate(enrollment.expires_at)} and is never shown again.</p><p><strong>Node ID</strong><br /><code>{enrollment.node.id}</code></p><p><strong>Enrollment token</strong><br /><code>{enrollment.token}</code></p><button className="secondary-button" onClick={() => void navigator.clipboard.writeText(`HOAXCONNECT_VPN_NODE_ID=${enrollment.node.id}\nHOAXCONNECT_ENROLLMENT_TOKEN=${enrollment.token}`)}>Copy environment values</button>{" "}<button className="text-button" onClick={() => setEnrollment(null)}>Hide token</button></section>}
     {editing !== undefined && <NodeDialog node={editing} busy={busy} onClose={() => setEditing(undefined)} onSave={save} />}
+    {provisioning && <NodeProvisionDialog node={provisioning} onClose={() => { setProvisioning(null); onRefresh("Node status refreshed."); }} />}
   </>;
+}
+
+type ProvisionJob = { id: string; phase: "installing" | "awaiting_heartbeat" | "online" | "failed"; error: string | null };
+
+function NodeProvisionDialog({ node, onClose }: { node: NodeRecord; onClose: () => void }) {
+  const [fingerprint, setFingerprint] = useState("");
+  const [host, setHost] = useState("");
+  const [verified, setVerified] = useState(false);
+  const [password, setPassword] = useState("");
+  const [reason, setReason] = useState("");
+  const [job, setJob] = useState<ProvisionJob | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const phase = job?.phase;
+  useEffect(() => {
+    let live = true;
+    adminApi<{ host: string; fingerprint: string }>(`/nodes/${node.id}/ssh-host-key`)
+      .then((value) => { if (live) { setHost(value.host); setFingerprint(value.fingerprint); } })
+      .catch((cause) => { if (live) setError(cause instanceof Error ? cause.message : "SSH probe failed."); });
+    adminApi<ProvisionJob | null>(`/nodes/${node.id}/provision`)
+      .then((value) => { if (live && value && (value.phase === "installing" || value.phase === "awaiting_heartbeat")) setJob(value); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [node.id]);
+  useEffect(() => {
+    if (!phase || phase === "online" || phase === "failed") return;
+    const timer = window.setInterval(() => {
+      void adminApi<ProvisionJob | null>(`/nodes/${node.id}/provision`)
+        .then((next) => { if (next) setJob(next); })
+        .catch(() => setError("Cannot read installation status. Refresh and check the node state."));
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [node.id, phase]);
+  async function start(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const next = await adminApi<ProvisionJob>(`/nodes/${node.id}/provision`, {
+        method: "POST",
+        body: jsonBody({ ssh_password: password, host_fingerprint: fingerprint, reason }),
+      });
+      setPassword("");
+      setJob(next);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Installation could not start."); }
+    finally { setBusy(false); }
+  }
+  return <div className="modal-backdrop"><form className="modal" role="dialog" aria-modal="true" onSubmit={(event) => void start(event)}>
+    <div className="modal-head"><div><span className="eyebrow">NODE PROVISIONING</span><h2>Install agent on {node.name}</h2></div><button className="icon-button" type="button" onClick={onClose} title="Close"><X size={17} /></button></div>
+    <div className="notice notice-warning">This installs Docker, WireGuard tools and the node agent on <strong>{node.public_endpoint}</strong>. It uses root SSH on port 22. The password is used once and is not saved. Ensure this is your server.</div>
+    <p>SSH host: <code>{host || "Checking…"}</code></p>
+    <p>Observed SSH host key fingerprint: <code>{fingerprint || "Checking…"}</code></p>
+    <p className="muted">Compare this fingerprint with your hosting provider or the server console before continuing. A mismatch could mean you are connecting to another server.</p>
+    <label className="toggle-field"><span>I verified this fingerprint belongs to my server</span><input type="checkbox" checked={verified} onChange={(event) => setVerified(event.target.checked)} /></label>
+    {!job && <><label className="field"><span>Root SSH password</span><input type="password" autoComplete="off" value={password} onChange={(event) => setPassword(event.target.value)} required /></label>
+      <label className="field"><span>Reason</span><textarea value={reason} onChange={(event) => setReason(event.target.value)} minLength={8} maxLength={500} required /></label></>}
+    {job && <div role="status" className="notice notice-info">Installation: {job.phase}. {job.error || "The agent will be marked ready only after an authenticated heartbeat."}</div>}
+    {error && <div role="alert" className="notice notice-error">{error}</div>}
+    <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose}>Close</button>{!job && <button className="primary-button" disabled={!verified || !fingerprint || busy}>{busy ? "Starting…" : "Install agent"}</button>}</div>
+  </form></div>;
 }
 
 type RouteGroupRecord = {
@@ -1031,6 +1093,7 @@ function RouteGroupsPage({ refresh, admin, onAction, onRefresh }: {
   const nodes = useResource<{ items: NodeRecord[] }>("/nodes", refresh);
   const [editing, setEditing] = useState<RouteGroupRecord | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const [automaticPhase, setAutomaticPhase] = useState("");
   const [preflight, setPreflight] = useState<{ group_id: string; inventory_ready: boolean;
     key_exchange_ready: boolean; transport_ready: boolean; findings: Array<{ node_id: string; code: string }> } | null>(null);
   const canWrite = admin.role === "admin" || admin.role === "superadmin";
@@ -1067,9 +1130,52 @@ function RouteGroupsPage({ refresh, admin, onAction, onRefresh }: {
         endpoint: "", payload: {}, readOnly: true });
     } finally { setBusy(false); }
   }
+  async function autoConnect(group: RouteGroupRecord) {
+    const reason = window.prompt("Reason for automatic tunnel setup (at least 8 characters):");
+    if (!reason || reason.trim().length < 8 || reason.trim().length > 450) return;
+    setBusy(true);
+    let staged = group.phase === "staging";
+    try {
+      let ready = false;
+      if (!staged) {
+        setAutomaticPhase("Checking inventory and exchanging node keys…");
+        for (let attempt = 0; attempt < 20; attempt++) {
+          const check = await adminApi<{ inventory_ready: boolean; key_exchange_ready: boolean }>(`/route-groups/${group.id}/preflight`);
+          if (!check.inventory_ready) throw new Error("Node inventory is not ready. Check that both agents are online and enabled.");
+          if (check.key_exchange_ready) { ready = true; break; }
+          await new Promise((resolve) => window.setTimeout(resolve, 3000));
+        }
+        if (!ready) throw new Error("Node keys were not exchanged in time.");
+        await adminApi(`/route-groups/${group.id}/stage`, { method: "POST",
+          body: jsonBody({ config_version: group.config_version, reason }) });
+        staged = true;
+      }
+      setAutomaticPhase("Waiting for fresh WireGuard handshakes…");
+      ready = false;
+      for (let attempt = 0; attempt < 30; attempt++) {
+        const check = await adminApi<{ transport_ready: boolean; config_version: string }>(`/route-groups/${group.id}/preflight`);
+        if (check.config_version !== group.config_version) throw new Error("Route group changed during setup.");
+        if (check.transport_ready) { ready = true; break; }
+        await new Promise((resolve) => window.setTimeout(resolve, 3000));
+      }
+      if (!ready) throw new Error("No fresh handshake from every member; routing was not activated.");
+      await adminApi(`/route-groups/${group.id}/activate`, { method: "POST",
+        body: jsonBody({ config_version: group.config_version, reason }) });
+      onRefresh("Tunnel activated after fresh handshakes from all nodes.");
+    } catch (error) {
+      if (staged) {
+        await adminApi(`/route-groups/${group.id}/disable`, { method: "POST",
+          body: jsonBody({ config_version: group.config_version, reason: "Automatic setup failed: " + reason }) }).catch(() => undefined);
+      }
+      onAction({ title: "Automatic tunnel setup stopped", description: error instanceof Error ? error.message : "Request failed.",
+        endpoint: "", payload: {}, readOnly: true });
+      onRefresh("Tunnel setup stopped; check node and link status.");
+    } finally { setBusy(false); setAutomaticPhase(""); }
+  }
   return <>
     <PageHeading eyebrow="NETWORK / TOPOLOGY" title="Route groups" description="Prepare Iran-to-egress links for any destination country, check live handshakes, then explicitly activate forwarding." action={canWrite ? <button className="primary-button" onClick={() => setEditing(null)}><Plus size={16} /> Add group</button> : undefined} />
-    <section className="section-panel table-panel">{groups.error ? <ErrorNotice message={groups.error} /> : groups.loading && !groups.data ? <LoadingLine /> : groups.data?.items.length ? <DataTable headers={["Group", "Egress gateway", "Iran entries (priority)", "Link", "State", "Version", ""]}>{groups.data.items.map((group) => <tr key={group.id}><td><strong>{group.name}</strong></td><td>{(() => { const node = nodes.data?.items.find((item) => item.id === group.gateway_node_id); return node ? `${node.country_code} · ${node.name}` : group.gateway_node_id; })()}</td><td>{group.entry_node_ids.map((id) => nodes.data?.items.find((node) => node.id === id)?.name ?? id).join(" → ")}</td><td><code>{group.link_cidr}:{group.link_port}</code></td><td><StatusBadge value={group.phase} />{group.failure_reason && <small>{group.failure_reason}</small>}</td><td>{group.config_version}</td><td><button className="text-button" onClick={() => inspect(group.id)}>Check health</button>{canWrite && <><button className="text-button" disabled={busy || group.phase === "active" || group.phase === "staging"} onClick={() => setEditing(group)}>Edit</button>{group.phase === "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "stage")}>Stage</button>}{group.phase === "staging" && <button className="text-button" disabled={busy || !preflight?.transport_ready || preflight.group_id !== group.id} onClick={() => changePhase(group, "activate")}>Activate</button>}{group.phase !== "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "disable")}>Disable</button>}</>}</td></tr>)}</DataTable> : <EmptyState title="No route groups" detail="Register Iran entries and at least one non-Iran egress gateway before creating a topology." />}</section>
+    <section className="section-panel table-panel">{groups.error ? <ErrorNotice message={groups.error} /> : groups.loading && !groups.data ? <LoadingLine /> : groups.data?.items.length ? <DataTable headers={["Group", "Egress gateway", "Iran entries (priority)", "Link", "State", "Version", ""]}>{groups.data.items.map((group) => <tr key={group.id}><td><strong>{group.name}</strong></td><td>{(() => { const node = nodes.data?.items.find((item) => item.id === group.gateway_node_id); return node ? `${node.country_code} · ${node.name}` : group.gateway_node_id; })()}</td><td>{group.entry_node_ids.map((id) => nodes.data?.items.find((node) => node.id === id)?.name ?? id).join(" → ")}</td><td><code>{group.link_cidr}:{group.link_port}</code></td><td><StatusBadge value={group.phase} />{group.failure_reason && <small>{group.failure_reason}</small>}</td><td>{group.config_version}</td><td><button className="text-button" onClick={() => inspect(group.id)}>Check health</button>{canWrite && <><button className="text-button" disabled={busy || group.phase === "active" || group.phase === "staging"} onClick={() => setEditing(group)}>Edit</button>{group.phase === "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "stage")}>Stage</button>}{group.phase === "staging" && <button className="text-button" disabled={busy || !preflight?.transport_ready || preflight.group_id !== group.id} onClick={() => changePhase(group, "activate")}>Activate</button>}{(group.phase === "inactive" || group.phase === "staging") && <button className="text-button" disabled={busy} onClick={() => void autoConnect(group)}>Auto tunnel</button>}{group.phase !== "inactive" && <button className="text-button" disabled={busy} onClick={() => changePhase(group, "disable")}>Disable</button>}</>}</td></tr>)}</DataTable> : <EmptyState title="No route groups" detail="Register Iran entries and at least one non-Iran egress gateway before creating a topology." />}</section>
+    {automaticPhase && <div className="notice notice-info" role="status">{automaticPhase}</div>}
     {preflight && <section className="section-panel">
       <h2>Preflight inventory</h2>
       <p>{preflight.inventory_ready ? "Node inventory is ready for transport planning." : "Node inventory needs attention."}</p>

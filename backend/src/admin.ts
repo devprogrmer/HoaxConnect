@@ -28,6 +28,7 @@ import { revokeVpnSessions } from "./vpn-control.js";
 import { inspectRouteInventory, type InventoryNode } from "./route-group-preflight.js";
 import { failUnhealthyGroups } from "./route-group-transport.js";
 import { catalogEntrySchema } from "./game-catalog.js";
+import { probeHost, provisionStatus, publicNodeIp, remoteInstaller, startProvision } from "./node-provision.js";
 
 const ADMIN_SESSION_SECONDS = 8 * 60 * 60;
 const ADMIN_COOKIE_NAME = "hc_admin_session";
@@ -1445,6 +1446,76 @@ async function createNodeEnrollmentToken(request: FastifyRequest, admin: AdminCo
       return { token, expires_at: result.rows[0].expires_at.toISOString() };
     }, { ttl_minutes: input.ttl_minutes });
   return { data };
+}
+
+const provisionSchema = z.object({
+  ssh_password: z.string().min(1).max(256),
+  host_fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/),
+  reason: reasonSchema,
+}).strict();
+
+async function provisioningNode(nodeId: string) {
+  const result = await pool.query<{
+    id: string; public_endpoint: string; tunnel_cidr: string;
+    listen_port: number; capacity_peers: number; status: string;
+  }>(`SELECT id, public_endpoint, tunnel_cidr::text, listen_port, capacity_peers,
+             status::text FROM vpn_nodes WHERE id = $1`, [nodeId]);
+  if (!result.rows[0]) throw notFound("VPN node");
+  return result.rows[0];
+}
+
+async function inspectNodeSsh(request: FastifyRequest, admin: AdminContext) {
+  if (admin.role !== "superadmin") throw forbidden();
+  const id = uuidSchema.parse((request.params as { nodeId: string }).nodeId);
+  const node = await provisioningNode(id);
+  const host = publicNodeIp(node.public_endpoint);
+  return { data: { host, port: 22, fingerprint: await probeHost(host) } };
+}
+
+async function provisionNode(request: FastifyRequest, admin: AdminContext) {
+  if (admin.role !== "superadmin") throw forbidden();
+  const id = uuidSchema.parse((request.params as { nodeId: string }).nodeId);
+  const input = provisionSchema.parse(request.body);
+  const node = await provisioningNode(id);
+  if (node.status === "online") throw conflict("Agent is already online.");
+  if (provisionStatus(id)?.phase === "installing" || provisionStatus(id)?.phase === "awaiting_heartbeat") {
+    throw conflict("Installation is already in progress.");
+  }
+  const sourceRef = process.env.HOAXCONNECT_SOURCE_REF || "";
+  if (!/^[0-9a-f]{40}$/.test(sourceRef)) throw conflict("Deployment source commit is unavailable.");
+  const backendUrl = config.jwtIssuer;
+  if (!/^https:\/\/[A-Za-z0-9.-]+$/.test(backendUrl)) throw conflict("HTTPS Backend origin is required.");
+  publicNodeIp(node.public_endpoint);
+  const token = randomBytes(32).toString("base64url");
+  remoteInstaller({ id, endpoint: node.public_endpoint, cidr: node.tunnel_cidr,
+    port: node.listen_port, capacity: node.capacity_peers }, token, sourceRef, backendUrl);
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  await auditedMutation(request, admin, "node.provision.start", "vpn_node", id, input.reason,
+    async (client) => {
+      await client.query(`INSERT INTO vpn_node_enrollment_tokens
+        (vpn_node_id, token_hash, expires_at, created_by_admin_id)
+        VALUES ($1, $2, now() + interval '60 minutes', $3)`, [id, tokenHash, admin.id]);
+      return { queued: true };
+    }, { ssh_host: node.public_endpoint.split(":")[0] });
+  const job = startProvision({ id, endpoint: node.public_endpoint, cidr: node.tunnel_cidr,
+    port: node.listen_port, capacity: node.capacity_peers }, "root", input.ssh_password,
+    input.host_fingerprint, token, sourceRef, backendUrl,
+    async () => {
+      const result = await pool.query(`SELECT 1 FROM vpn_nodes WHERE id = $1
+        AND status = 'online' AND last_seen_at > now() - interval '30 seconds'`, [id]);
+      return result.rowCount === 1;
+    }, async () => {
+      await pool.query(`DELETE FROM vpn_node_enrollment_tokens
+        WHERE token_hash = $1 AND used_at IS NULL`, [tokenHash]);
+    });
+  return { data: job };
+}
+
+async function nodeProvisionStatus(request: FastifyRequest, admin: AdminContext) {
+  if (admin.role !== "superadmin") throw forbidden();
+  const id = uuidSchema.parse((request.params as { nodeId: string }).nodeId);
+  await provisioningNode(id);
+  return { data: provisionStatus(id) };
 }
 
 const nodePatchSchema = z.object({
@@ -2966,6 +3037,13 @@ export async function registerAdminRoutes(
     adminHandler("nodes.write", async (request, _reply, admin) =>
       createNodeEnrollmentToken(request, admin), true),
   );
+
+  app.get("/api/v1/admin/nodes/:nodeId/ssh-host-key",
+    adminHandler("nodes.write", (request, _reply, admin) => inspectNodeSsh(request, admin)));
+  app.post("/api/v1/admin/nodes/:nodeId/provision",
+    adminHandler("nodes.write", (request, _reply, admin) => provisionNode(request, admin), true));
+  app.get("/api/v1/admin/nodes/:nodeId/provision",
+    adminHandler("nodes.write", (request, _reply, admin) => nodeProvisionStatus(request, admin)));
 
   app.get(
     "/api/v1/admin/subscriptions",
