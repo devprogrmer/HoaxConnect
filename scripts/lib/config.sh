@@ -166,6 +166,8 @@ hc_read_env_value() {
   local file="$1"
   local key="$2"
 
+  [[ -f "$file" ]] || return 0
+
   awk -v key="$key" '
     index($0, key "=") == 1 {
       sub("^[^=]*=", "")
@@ -218,6 +220,9 @@ hc_write_backend_env() {
   local jwt_secret
   local refresh_pepper
   local refresh_recovery_key
+  local admin_secret_key
+  local jwt_issuer
+  local jwt_audience
 
   actual_file="$(hc_path "$HC_ENV_FILE")" || return 1
   actual_directory="$(dirname -- "$actual_file")"
@@ -249,6 +254,16 @@ hc_write_backend_env() {
       REFRESH_RECOVERY_ENCRYPTION_KEY
   )"
 
+  admin_secret_key="$(
+    hc_existing_or_new_base64_key \
+      "$actual_file" \
+      ADMIN_SECRET_ENCRYPTION_KEY
+  )"
+  jwt_issuer="$(hc_read_env_value "$actual_file" JWT_ISSUER)"
+  jwt_audience="$(hc_read_env_value "$actual_file" JWT_AUDIENCE)"
+  jwt_issuer="${jwt_issuer:-https://${HC_DOMAIN}}"
+  jwt_audience="${jwt_audience:-hoaxconnect-desktop}"
+
   # The logging helper consumes this registered-secret array.
   # shellcheck disable=SC2034
   HC_SECRET_VALUES=(
@@ -256,6 +271,7 @@ hc_write_backend_env() {
     "$jwt_secret"
     "$refresh_pepper"
     "$refresh_recovery_key"
+    "$admin_secret_key"
   )
 
   hc_atomic_write "$HC_ENV_FILE" 0600 <<EOF
@@ -269,8 +285,11 @@ POSTGRES_PASSWORD=$postgres_password
 DATABASE_URL=postgresql://hoaxconnect:$postgres_password@postgres:5432/hoaxconnect
 DATABASE_SSL=false
 JWT_ACCESS_SECRET=$jwt_secret
+JWT_ISSUER=$jwt_issuer
+JWT_AUDIENCE=$jwt_audience
 REFRESH_TOKEN_PEPPER=$refresh_pepper
 REFRESH_RECOVERY_ENCRYPTION_KEY=$refresh_recovery_key
+ADMIN_SECRET_ENCRYPTION_KEY=$admin_secret_key
 REFRESH_RECOVERY_TTL_SECONDS=120
 ACCESS_TOKEN_TTL_SECONDS=900
 REFRESH_TOKEN_TTL_DAYS=30
@@ -279,5 +298,6 @@ EMAIL_PROVIDER=none
 PAYMENT_PROVIDER=none
 PAYMENT_CALLBACK_BASE_URL=https://${HC_DOMAIN}
 CORS_ALLOWED_ORIGINS=$HC_ADMIN_ORIGIN
+ADMIN_ALLOWED_ORIGINS=$HC_ADMIN_ORIGIN
 EOF
 }
