@@ -1970,9 +1970,14 @@ async function diagnoseAi(request: FastifyRequest) {
     // Never return upstream bodies or secret-bearing headers to the client.
     throw apiError(502, "AI_UPSTREAM_FAILED", "AI provider rejected the request. Check provider configuration.");
   }
-  const data = await response.json() as { output?: Array<{ content?: Array<{ type?: string; text?: string }> }> };
-  const answer = data.output?.flatMap(item => item.content ?? [])
-    .filter(part => part.type === "output_text").map(part => part.text ?? "").join("").trim();
+  let answer: string;
+  try {
+    const data = await response.json() as { output?: Array<{ content?: Array<{ type?: string; text?: string }> }> };
+    answer = data.output?.flatMap(item => item.content ?? [])
+      .filter(part => part.type === "output_text").map(part => part.text ?? "").join("").trim() ?? "";
+  } catch {
+    throw apiError(502, "AI_INVALID_RESPONSE", "AI provider returned an invalid answer.");
+  }
   if (!answer || answer.length > 10000)
     throw apiError(502, "AI_INVALID_RESPONSE", "AI provider returned an invalid answer.");
   return { data: { answer, model: input.model } };
