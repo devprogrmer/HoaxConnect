@@ -18,6 +18,7 @@ import {
   constantTimeSecretMatches,
   createAdminSessionSecrets,
   encryptProviderCredentials,
+  decryptProviderCredentials,
   hasAdminPermission,
   isAdminRole,
   maskProviderValue,
@@ -1798,7 +1799,7 @@ async function revokeAdminSessions(
   return { data };
 }
 
-const providerNameSchema = z.enum(["sms.ir", "zarinpal"]);
+const providerNameSchema = z.enum(["sms.ir", "zarinpal", "openai"]);
 const providerCredentialsSchema = z.object({
   credentials: z.record(
     z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/),
@@ -1819,14 +1820,14 @@ async function listProviderStatuses() {
   );
   const stored = new Map(result.rows.map((row) => [row.provider, row]));
   return {
-    data: ["sms.ir", "zarinpal"].map((provider) => {
+    data: ["sms.ir", "zarinpal", "openai"].map((provider) => {
       const row = stored.get(provider);
       return {
         provider,
         credentials_saved: Boolean(row),
         masked_metadata: row?.masked_metadata ?? {},
         enabled: row?.enabled ?? false,
-        adapter_available: provider === "zarinpal",
+        adapter_available: provider === "zarinpal" || provider === "openai",
         updated_at: row?.updated_at ?? null,
       };
     }),
@@ -1841,6 +1842,11 @@ async function saveProviderCredentials(
     (request.params as { provider: string }).provider,
   );
   const input = providerCredentialsSchema.parse(request.body);
+  if (provider === "openai" &&
+      (Object.keys(input.credentials).length !== 1 ||
+       !/^sk-[A-Za-z0-9_-]{12,}$/.test(input.credentials.api_key ?? ""))) {
+    throw apiError(400, "AI_CREDENTIAL_INVALID", "Provide only an OpenAI api_key.");
+  }
   const key = config.adminSecretEncryptionKey;
   if (!key) {
     throw apiError(
@@ -1890,7 +1896,7 @@ async function saveProviderCredentials(
       );
       return {
         ...result.rows[0],
-        adapter_available: provider === "zarinpal",
+        adapter_available: provider === "zarinpal" || provider === "openai",
       };
     },
     { provider, credential_names: Object.keys(input.credentials) },
@@ -1901,7 +1907,7 @@ async function saveProviderCredentials(
 async function setProviderEnabled(request: FastifyRequest, admin: AdminContext) {
   const provider = providerNameSchema.parse((request.params as { provider: string }).provider);
   const input = z.object({ enabled: z.boolean(), reason: reasonSchema }).parse(request.body);
-  if (provider !== "zarinpal" && input.enabled) {
+  if (provider === "sms.ir" && input.enabled) {
     throw apiError(409, "PROVIDER_ADAPTER_UNAVAILABLE", "This provider adapter is not available.");
   }
   const data = await auditedMutation(request, admin,
@@ -1912,9 +1918,69 @@ async function setProviderEnabled(request: FastifyRequest, admin: AdminContext) 
          WHERE provider = $1 RETURNING provider, masked_metadata, enabled, updated_at`,
         [provider, input.enabled, admin.id]);
       if (!result.rows[0]) throw notFound("Provider credentials");
-      return { ...result.rows[0], credentials_saved: true, adapter_available: provider === "zarinpal" };
+      return { ...result.rows[0], credentials_saved: true, adapter_available: provider === "zarinpal" || provider === "openai" };
     }, { provider, enabled: input.enabled });
   return { data };
+}
+
+
+const aiDiagnosisSchema = z.object({
+  model: z.enum(["gpt-6-luna", "gpt-6.2-sol"]).default("gpt-6-luna"),
+  game: z.string().max(100).optional(),
+  issue: z.string().min(5).max(1000),
+  paths: z.array(z.object({
+    label: z.string().min(1).max(60),
+    rtt_ms: z.number().min(0).max(10000),
+    jitter_ms: z.number().min(0).max(10000),
+    loss_percent: z.number().min(0).max(100),
+  }).strict()).max(5).default([]),
+}).strict();
+
+async function diagnoseAi(request: FastifyRequest) {
+  const input = aiDiagnosisSchema.parse(request.body);
+  const key = config.adminSecretEncryptionKey;
+  if (!key) throw apiError(503, "AI_NOT_CONFIGURED", "Encrypted credential storage is unavailable.");
+  const result = await pool.query<{
+    credentials_ciphertext: Buffer; credentials_nonce: Buffer; credentials_tag: Buffer;
+  }>(`SELECT credentials_ciphertext,credentials_nonce,credentials_tag
+      FROM admin_provider_secrets WHERE provider='openai' AND enabled=true`);
+  const row = result.rows[0];
+  if (!row) throw apiError(503, "AI_NOT_CONFIGURED", "Enable OpenAI in Integrations first.");
+  const credentials = decryptProviderCredentials({
+    ciphertext: row.credentials_ciphertext, nonce: row.credentials_nonce, tag: row.credentials_tag,
+  }, key);
+  if (!credentials.api_key || !/^sk-[A-Za-z0-9_-]{12,}$/.test(credentials.api_key))
+    throw apiError(503, "AI_NOT_CONFIGURED", "Save a valid api_key credential first.");
+  let response: Response;
+  try {
+    response = await fetch("https://api.openai.com/v1/responses", {
+      method: "POST",
+      headers: { authorization: `Bearer ${credentials.api_key}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        model: input.model, max_output_tokens: 500, store: false,
+        instructions: "You are HoaxConnect's Persian network troubleshooting assistant. Explain observed path metrics accurately. Do not invent measurements, promise lower ping, change routes, or request passwords. Return concise Persian advice. State uncertainty when evidence is insufficient.",
+        input: JSON.stringify(input),
+      }),
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    throw apiError(503, "AI_UPSTREAM_UNAVAILABLE", "AI provider did not respond in time.");
+  }
+  if (!response.ok) {
+    // Never return upstream bodies or secret-bearing headers to the client.
+    throw apiError(502, "AI_UPSTREAM_FAILED", "AI provider rejected the request. Check provider configuration.");
+  }
+  let answer: string;
+  try {
+    const data = await response.json() as { output?: Array<{ content?: Array<{ type?: string; text?: string }> }> };
+    answer = data.output?.flatMap(item => item.content ?? [])
+      .filter(part => part.type === "output_text").map(part => part.text ?? "").join("").trim() ?? "";
+  } catch {
+    throw apiError(502, "AI_INVALID_RESPONSE", "AI provider returned an invalid answer.");
+  }
+  if (!answer || answer.length > 10000)
+    throw apiError(502, "AI_INVALID_RESPONSE", "AI provider returned an invalid answer.");
+  return { data: { answer, model: input.model } };
 }
 
 const loginSchema = z.object({
@@ -3033,6 +3099,9 @@ export async function registerAdminRoutes(
     adminHandler("providers.secrets.write", async (request, _reply, admin) =>
       setProviderEnabled(request, admin), true),
   );
+  app.post("/api/v1/admin/ai/diagnose", {
+    config: { rateLimit: { max: 5, timeWindow: "1 minute" } },
+  }, adminHandler("providers.secrets.write", async (request) => diagnoseAi(request), true));
   app.get(
     "/api/v1/admin/catalog/games",
     adminHandler("catalog.read", listCatalogEntries),
