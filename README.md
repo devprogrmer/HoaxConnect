@@ -20,8 +20,11 @@ sudo apt-get update
 sudo apt-get install -y git curl docker.io docker-compose-plugin nginx certbot python3-certbot-nginx openssl
 sudo systemctl enable --now docker nginx
 cd /opt
-sudo git clone https://github.com/devprogrmer/HoaxConnect.git
+test -d HoaxConnect/.git || sudo git clone https://github.com/devprogrmer/HoaxConnect.git
 cd /opt/HoaxConnect
+sudo git fetch origin main
+sudo git checkout main
+sudo git pull --ff-only origin main
 git rev-parse HEAD
 ```
 
@@ -139,8 +142,11 @@ echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/90-hoaxconnect-vpn.conf
 sudo sysctl --system
 ip route show default
 cd /opt
-sudo git clone https://github.com/devprogrmer/HoaxConnect.git
+test -d HoaxConnect/.git || sudo git clone https://github.com/devprogrmer/HoaxConnect.git
 cd /opt/HoaxConnect
+sudo git fetch origin main
+sudo git checkout main
+sudo git pull --ff-only origin main
 sudo cp deploy/vpn-node.env.example deploy/vpn-node.env
 sudo chmod 600 deploy/vpn-node.env
 sudoedit deploy/vpn-node.env

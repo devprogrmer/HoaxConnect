@@ -38,7 +38,7 @@
 apt-get update
 apt-get install -y git curl
 cd /opt
-git clone https://github.com/devprogrmer/HoaxConnect.git
+test -d HoaxConnect/.git || git clone https://github.com/devprogrmer/HoaxConnect.git
 cd HoaxConnect
 git fetch --all --prune
 git checkout main
@@ -126,8 +126,11 @@ ip route show default
 
 ```bash
 cd /opt
-git clone https://github.com/devprogrmer/HoaxConnect.git
+test -d HoaxConnect/.git || git clone https://github.com/devprogrmer/HoaxConnect.git
 cd /opt/HoaxConnect
+git fetch origin main
+git checkout main
+git pull --ff-only origin main
 cp deploy/vpn-node.env.example deploy/vpn-node.env
 chmod 600 deploy/vpn-node.env
 nano deploy/vpn-node.env
