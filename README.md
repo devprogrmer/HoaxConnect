@@ -56,31 +56,27 @@ curl -fsS https://api.example.com/api/v1/health/ready
 سطح دسترسی ۰۶۰۰ نگه دارید و کلید را در چت یا Git منتشر نکنید. تا انتشار
 فایل‌های Admin طبق مراحل زیر، صفحهٔ `/admin/` در دسترس نخواهد بود.
 
-پنل را از کد همان SHA بسازید. برای این قسمت Node.js و npm نسخهٔ سازگار با
-`package.json` لازم است؛ اگر روی میزبان نصب نیست، اول Node.js 22 را نصب کنید.
+پنل را از کد همان SHA بسازید. روی سروری که Node.js نصب نیست، از ایمیج Node 22
+در Docker استفاده کنید. قبل از اجرا مطمئن شوید ایمیج
+`node:22-bookworm-slim` در دسترس است و دست‌کم یک گیگابایت فضای کار دارید.
 در مسیر clone `/opt/HoaxConnect`:
 
 ```bash
 cd /opt/HoaxConnect
-npm ci
-npm run build:admin
 sudo install -d -m 755 /var/lib/hoaxconnect/updates/admin
-sudo cp -a admin-dist/. /var/lib/hoaxconnect/updates/admin/
+docker run --rm --name hoaxconnect-admin-build --cpus=1 --memory=1g \
+  --mount type=bind,src=/opt/HoaxConnect,dst=/source,readonly \
+  --mount type=bind,src=/var/lib/hoaxconnect/updates/admin,dst=/publish \
+  --tmpfs /work:rw,exec,size=768m \
+  --tmpfs /root/.npm:rw,size=512m \
+  -w /work node:22-bookworm-slim \
+  sh -lc 'cp -a /source/. /work/ && npm ci --no-audit --no-fund && npm run build:admin && cp -a admin-dist/. /publish/'
+test -s /var/lib/hoaxconnect/updates/admin/index.html
 ```
 
-در **بلاک HTTPS** فایل
-`/etc/nginx/sites-available/hoaxconnect-control-plane.conf`، پیش از `location /`
-این قطعه را با `sudoedit` قرار دهید:
-
-```nginx
-location ^~ /admin/ {
-    root /var/lib/hoaxconnect/updates;
-    try_files $uri $uri/ /admin/index.html;
-    add_header Cache-Control "no-store" always;
-}
-```
-
-سپس `sudo nginx -t && sudo systemctl reload nginx` و
+قالب HTTPS نصب‌کننده مسیر `/admin/` را به همین پوشه وصل می‌کند. اگر پیش از
+این نسخه پنل را دستی در Nginx تنظیم کرده‌اید، آپدیت همان تنظیم را با قالب
+مدیریت‌شدهٔ پروژه جایگزین می‌کند. پس از انتشار فایل‌ها
 `curl -I https://api.example.com/admin/` را اجرا کنید. وضعیت HTTP 200 باید
 برگردد. اولین ادمین را **فقط یک‌بار** با دستور زیر بسازید و رمز یکتای حداقل
 ۱۶ کاراکتری را در ورودی تعاملی بدهید:
@@ -91,11 +87,9 @@ HC_API=$(sudo docker ps -q --filter label=com.docker.compose.project=hoaxconnect
 test -n "$HC_API" && sudo docker exec -it "$HC_API" node dist/admin-bootstrap.js
 ```
 
-اکنون از `https://api.example.com/admin/` وارد شوید. **هر بار پس از اجرای
-`scripts/update.sh`، پیکربندی Nginx را دوباره بررسی کنید**: اسکریپت
-آپدیت فایل مدیریت‌شدهٔ Nginx را می‌نویسد و ممکن است بلاک دستی Admin را
-بازنویسی کند. کلید رمزنگاریِ ساخته‌شده حفظ می‌شود. آپدیت بدون
-پشتیبان‌گیری و بازبینی این دو فایل انجام ندهید.
+اکنون از `https://api.example.com/admin/` وارد شوید. هر بار بعد از آپدیت،
+نسخهٔ تازهٔ فایل‌های Admin را دوباره بسازید و `/admin/` را بررسی کنید؛
+کلید رمزنگاری Admin هنگام آپدیت حفظ می‌شود.
 
 ### ۳. ثبت Node و نصب Agent؛ روی هر سرور VPN جداگانه
 
