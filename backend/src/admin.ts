@@ -1095,15 +1095,28 @@ const routeGroupSchema = z.object({
   entry_node_ids: z.array(uuidSchema).min(1).max(20),
   link_cidr: z.string().regex(/^(?:\d{1,3}\.){3}0\/24$/),
   link_port: z.number().int().min(1).max(65535),
+  transport_mode: z.enum(["wireguard", "backpack"]).default("wireguard"),
+  backpack_entry_interface: z.string().regex(/^[A-Za-z0-9_.-]{1,15}$/).nullable().optional(),
+  backpack_gateway_interface: z.string().regex(/^[A-Za-z0-9_.-]{1,15}$/).nullable().optional(),
+  backpack_entry_peer: z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}$/).nullable().optional(),
+  backpack_gateway_peer: z.string().regex(/^(?:\d{1,3}\.){3}\d{1,3}$/).nullable().optional(),
+  backpack_tunnel_name: z.string().trim().min(1).max(120).nullable().optional(),
   reason: reasonSchema,
 }).strict().refine((input) => new Set(input.entry_node_ids).size === input.entry_node_ids.length, {
   message: "Entry nodes must be unique.",
+}).refine((input) => input.transport_mode !== "backpack" || (input.entry_node_ids.length === 1 &&
+  input.backpack_entry_interface && input.backpack_gateway_interface && input.backpack_entry_peer &&
+  input.backpack_gateway_peer && input.backpack_tunnel_name), {
+  message: "Backpack mode requires one Iran entry and a tested interface/peer pair.",
 });
 
 async function listRouteGroups() {
   const groups = await pool.query(
     `SELECT g.id, g.name, g.gateway_node_id, g.enabled, g.phase, g.failure_reason,
-            g.link_cidr::text, g.link_port, g.config_version::text,
+            g.link_cidr::text, g.link_port, g.config_version::text, g.transport_mode,
+            g.backpack_entry_interface, g.backpack_gateway_interface,
+            host(g.backpack_entry_peer) AS backpack_entry_peer,
+            host(g.backpack_gateway_peer) AS backpack_gateway_peer, g.backpack_tunnel_name,
             g.created_at, g.updated_at,
             COALESCE(array_agg(e.entry_node_id ORDER BY e.priority)
               FILTER (WHERE e.entry_node_id IS NOT NULL), '{}') AS entry_node_ids
@@ -1112,6 +1125,36 @@ async function listRouteGroups() {
      GROUP BY g.id ORDER BY g.name`,
   );
   return { data: { items: groups.rows } };
+}
+
+type BackpackLinkReport = { interface_name: string; network: string; local_ip: string;
+  peer_ip: string; reachable: boolean; latency_ms: number | null };
+
+async function listBackpackCandidates(request: FastifyRequest) {
+  const input = z.object({ entry_node_id: uuidSchema, gateway_node_id: uuidSchema })
+    .strict().parse(request.query);
+  const nodes = await pool.query<{ id: string; backpack_links: BackpackLinkReport[]; last_seen_at: Date | null }>(
+    `SELECT id, backpack_links, last_seen_at FROM vpn_nodes
+     WHERE id = ANY($1::uuid[])`, [[input.entry_node_id, input.gateway_node_id]]);
+  const entry = nodes.rows.find((node) => node.id === input.entry_node_id);
+  const gateway = nodes.rows.find((node) => node.id === input.gateway_node_id);
+  if (!entry || !gateway) throw notFound("VPN node");
+  const candidates = (entry.backpack_links ?? []).flatMap((left) =>
+    (gateway.backpack_links ?? []).filter((right) => left.network === right.network &&
+      left.peer_ip === right.local_ip && right.peer_ip === left.local_ip).map((right) => ({
+        tunnel_name: `Backpack ${left.network}`,
+        network: left.network,
+        entry_interface: left.interface_name,
+        gateway_interface: right.interface_name,
+        entry_peer: left.peer_ip,
+        gateway_peer: right.peer_ip,
+        healthy: left.reachable && right.reachable,
+        entry_latency_ms: left.latency_ms,
+        gateway_latency_ms: right.latency_ms,
+      })));
+  return { data: { candidates, observed_at: {
+    entry: entry.last_seen_at, gateway: gateway.last_seen_at,
+  } } };
 }
 
 async function validateLinkAllocation(client: PoolClient, cidr: string, port: number,
@@ -1156,9 +1199,15 @@ async function createRouteGroup(request: FastifyRequest, admin: AdminContext) {
       let group;
       try {
         group = await client.query(
-          `INSERT INTO vpn_route_groups(id, name, gateway_node_id, link_cidr, link_port)
-           VALUES ($1, $2, $3, $4, $5) RETURNING id, name, gateway_node_id, enabled, config_version::text`,
-          [groupId, input.name, input.gateway_node_id, input.link_cidr, input.link_port],
+          `INSERT INTO vpn_route_groups(id, name, gateway_node_id, link_cidr, link_port,
+             transport_mode, backpack_entry_interface, backpack_gateway_interface,
+             backpack_entry_peer, backpack_gateway_peer, backpack_tunnel_name)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           RETURNING id, name, gateway_node_id, enabled, config_version::text`,
+          [groupId, input.name, input.gateway_node_id, input.link_cidr, input.link_port,
+            input.transport_mode, input.backpack_entry_interface ?? null,
+            input.backpack_gateway_interface ?? null, input.backpack_entry_peer ?? null,
+            input.backpack_gateway_peer ?? null, input.backpack_tunnel_name ?? null],
         );
         for (const [index, nodeId] of input.entry_node_ids.entries()) {
           await client.query(
@@ -1213,11 +1262,17 @@ async function updateRouteGroup(request: FastifyRequest, admin: AdminContext) {
       try {
         const result = await client.query(
           `UPDATE vpn_route_groups SET name = $2, gateway_node_id = $3,
-                  link_cidr = $4, link_port = $5, phase = 'inactive', failure_reason = NULL,
+                  link_cidr = $4, link_port = $5, transport_mode = $6,
+                  backpack_entry_interface = $7, backpack_gateway_interface = $8,
+                  backpack_entry_peer = $9, backpack_gateway_peer = $10,
+                  backpack_tunnel_name = $11, phase = 'inactive', failure_reason = NULL,
                   config_version = config_version + 1
            WHERE id = $1
            RETURNING id, name, gateway_node_id, enabled, config_version::text`,
-          [groupId, input.name, input.gateway_node_id, input.link_cidr, input.link_port],
+          [groupId, input.name, input.gateway_node_id, input.link_cidr, input.link_port,
+            input.transport_mode, input.backpack_entry_interface ?? null,
+            input.backpack_gateway_interface ?? null, input.backpack_entry_peer ?? null,
+            input.backpack_gateway_peer ?? null, input.backpack_tunnel_name ?? null],
         );
         await client.query("DELETE FROM vpn_route_group_entries WHERE group_id = $1", [groupId]);
         for (const [index, nodeId] of input.entry_node_ids.entries()) {
@@ -1244,8 +1299,8 @@ async function preflightRouteGroup(request: FastifyRequest) {
     await guard.query("COMMIT"); }
   catch (error) { await guard.query("ROLLBACK").catch(() => undefined); throw error; }
   finally { guard.release(); }
-  const group = await pool.query<{ gateway_node_id: string; enabled: boolean; config_version: string; entry_node_ids: string[] }>(
-    `SELECT g.gateway_node_id, g.enabled, g.config_version::text,
+  const group = await pool.query<{ gateway_node_id: string; enabled: boolean; config_version: string; entry_node_ids: string[]; transport_mode: string }>(
+    `SELECT g.gateway_node_id, g.enabled, g.config_version::text, g.transport_mode,
             array_agg(e.entry_node_id ORDER BY e.priority) AS entry_node_ids
      FROM vpn_route_groups g
      JOIN vpn_route_group_entries e ON e.group_id = g.id
@@ -1270,7 +1325,7 @@ async function preflightRouteGroup(request: FastifyRequest) {
      WHERE group_id = $1 AND config_version = $2::bigint`, [groupId, route.config_version],
   );
   const publicKeys = new Map(keys.rows.map((row) => [row.node_id, row.public_key]));
-  const missing = ids.filter((id) => !publicKeys.has(id));
+  const missing = route.transport_mode === "backpack" ? [] : ids.filter((id) => !publicKeys.has(id));
   const duplicate = new Set(publicKeys.values()).size !== publicKeys.size;
   const reports = await pool.query<{ node_id: string; healthy: boolean }>(
     `SELECT node_id, healthy FROM vpn_route_group_reports
@@ -1280,7 +1335,7 @@ async function preflightRouteGroup(request: FastifyRequest) {
   return { data: {
     group_id: groupId, config_version: route.config_version,
     ...inventory,
-    key_exchange_ready: missing.length === 0 && !duplicate,
+    key_exchange_ready: route.transport_mode === "backpack" || (missing.length === 0 && !duplicate),
     transport_ready: ids.every((id) => healthyMembers.has(id)),
     findings: [...inventory.findings,
       ...missing.map((node_id) => ({ node_id, code: "ROUTE_KEY_MISSING" })),
@@ -1301,9 +1356,9 @@ async function changeRoutePhase(request: FastifyRequest, admin: AdminContext,
   const data = await auditedMutation(request, admin, `route_group.${action}`,
     "vpn_route_group", groupId, input.reason, async (client) => {
       const result = await client.query<{ phase: string; config_version: string;
-        gateway_node_id: string; link_cidr: string | null; link_port: number | null }>(
+        gateway_node_id: string; link_cidr: string | null; link_port: number | null; transport_mode: string }>(
         `SELECT phase, config_version::text, gateway_node_id,
-          link_cidr::text, link_port FROM vpn_route_groups WHERE id = $1 FOR UPDATE`, [groupId]);
+          link_cidr::text, link_port, transport_mode FROM vpn_route_groups WHERE id = $1 FOR UPDATE`, [groupId]);
       const group = result.rows[0];
       if (!group) throw notFound("Route group");
       if (group.config_version !== input.config_version) throw conflict("Route group changed; refresh and retry.");
@@ -1329,8 +1384,8 @@ async function changeRoutePhase(request: FastifyRequest, admin: AdminContext,
       const keys = await client.query<{ node_id: string; public_key: string }>(
         `SELECT node_id,public_key FROM vpn_route_group_node_keys
          WHERE group_id = $1 AND config_version = $2::bigint`, [groupId, input.config_version]);
-      if (ids.some((id) => !keys.rows.some((r) => r.node_id === id)) ||
-          new Set(keys.rows.map((r) => r.public_key)).size !== ids.length) {
+      if (group.transport_mode !== "backpack" && (ids.some((id) => !keys.rows.some((r) => r.node_id === id)) ||
+          new Set(keys.rows.map((r) => r.public_key)).size !== ids.length)) {
         throw conflict("Current-version route keys are incomplete or duplicated.");
       }
       if (action === "stage") {
@@ -1344,7 +1399,7 @@ async function changeRoutePhase(request: FastifyRequest, admin: AdminContext,
           AND config_version = $2::bigint AND healthy = true
           AND reported_at > now() - interval '45 seconds'`, [groupId, input.config_version]);
       if (ids.some((id) => !reports.rows.some((r) => r.node_id === id))) {
-        throw conflict("All members must report fresh healthy WireGuard handshakes before activation.");
+        throw conflict("All members must report a fresh healthy route transport before activation.");
       }
       await client.query(`UPDATE vpn_route_groups SET phase = 'active', enabled = true,
         activated_at = now(), failure_reason = NULL WHERE id = $1`, [groupId]);
@@ -3067,6 +3122,11 @@ export async function registerAdminRoutes(
   app.get(
     "/api/v1/admin/route-groups",
     adminHandler("nodes.read", listRouteGroups),
+  );
+
+  app.get(
+    "/api/v1/admin/route-groups/backpack-candidates",
+    adminHandler("nodes.read", listBackpackCandidates),
   );
 
   app.get(

@@ -9,7 +9,9 @@ import { openMultipathEntryRelay, openMultipathGateway } from "./multipath-relay
 
 export type RouteGroup = {
   groupId: string; configVersion: string; phase: "staging" | "active";
+  transportMode: "wireguard" | "backpack";
   role: "entry" | "gateway"; interfaceName: string;
+  backpackPeerIp: string | null;
   linkAddress: string; gatewayLinkIp: string; gatewayEndpoint: string;
   linkPort: number; routingTable: number; clientCidr: string | null;
   gatewayPublicKey: string;
@@ -18,6 +20,7 @@ export type RouteGroup = {
   multipathSessions: Array<{ sessionId: string; key: string }>;
 };
 type Owned = { groupId: string; configVersion: string; interfaceName: string;
+  transportMode: "wireguard" | "backpack"; backpackPeerIp: string | null;
   role: "entry" | "gateway"; routingTable: number; clientCidr: string | null;
   peers: RouteGroup["peers"] };
 const keyPattern = /^[A-Za-z0-9+/]{43}=$/;
@@ -34,8 +37,12 @@ function validIp(value: string) {
   return ip.test(value) && value.split(".").every((part) => Number(part) <= 255);
 }
 function validate(group: RouteGroup) {
-  assert(uuid.test(group.groupId) && group.interfaceName ===
-    `hcr${group.groupId.replace(/-/g, "").slice(0, 11)}`, "Invalid owned route interface");
+  assert(uuid.test(group.groupId) && (group.transportMode === "wireguard" ||
+    group.transportMode === "backpack"), "Invalid route transport");
+  assert(group.transportMode === "wireguard" ? group.interfaceName ===
+    `hcr${group.groupId.replace(/-/g, "").slice(0, 11)}` :
+    /^[A-Za-z0-9_.-]{1,15}$/.test(group.interfaceName) &&
+      Boolean(group.backpackPeerIp && validIp(group.backpackPeerIp)), "Invalid route interface");
   assert(/^[1-9]\d*$/.test(group.configVersion) &&
     (group.phase === "staging" || group.phase === "active"), "Invalid route phase");
   assert((group.role === "entry" || group.role === "gateway") &&
@@ -47,8 +54,10 @@ function validate(group: RouteGroup) {
     group.multipathSessions.length <= 10_000 &&
     Number.isInteger(group.routingTable) && group.routingTable >= 20000 &&
     group.routingTable <= 60000, "Invalid route allocation");
-  assert(keyPattern.test(group.gatewayPublicKey) && group.peers.length > 0 && group.peers.length <= 20 &&
-    group.peers.every((p) => uuid.test(p.nodeId) && keyPattern.test(p.publicKey) &&
+  assert((group.transportMode === "backpack" || keyPattern.test(group.gatewayPublicKey)) &&
+    group.peers.length > 0 && group.peers.length <= 20 &&
+    group.peers.every((p) => uuid.test(p.nodeId) &&
+      (group.transportMode === "backpack" || keyPattern.test(p.publicKey)) &&
       validIp(p.linkIp) && cidr.test(p.clientCidr)), "Invalid route peer");
   assert(group.role === "gateway" ? group.clientCidr === null :
     Boolean(group.clientCidr && cidr.test(group.clientCidr) &&
@@ -71,8 +80,11 @@ export class RouteTransport {
       const data = JSON.parse(await readFile(this.file, "utf8"));
       assert(Array.isArray(data) && data.length <= 100, "Invalid owned route state");
       for (const item of data) {
-        assert(uuid.test(item.groupId) && item.interfaceName ===
-          `hcr${item.groupId.replace(/-/g, "").slice(0, 11)}` &&
+        if (!item.transportMode) item.transportMode = "wireguard";
+        if (item.backpackPeerIp === undefined) item.backpackPeerIp = null;
+        assert(uuid.test(item.groupId) && (item.transportMode === "wireguard" ?
+          item.interfaceName === `hcr${item.groupId.replace(/-/g, "").slice(0, 11)}` :
+          item.transportMode === "backpack" && /^[A-Za-z0-9_.-]{1,15}$/.test(item.interfaceName)) &&
           Number.isInteger(item.routingTable) && item.routingTable >= 20000 &&
           item.routingTable <= 60000, "Invalid owned route state");
       }
@@ -161,20 +173,22 @@ export class RouteTransport {
         assert(!existing.split("\n").some((line) => line.startsWith(`${pref}:`) && !exact),
           "Route rule priority belongs to another service");
         const other = await this.routeTable(group.routingTable);
-        assert(!other.trim() || other.trim() === `default dev ${group.interfaceName}`,
+        const wanted = group.transportMode === "backpack"
+          ? `default via ${group.backpackPeerIp} dev ${group.interfaceName}`
+          : `default dev ${group.interfaceName}`;
+        assert(!other.trim() || other.trim() === wanted,
           "Route table belongs to another service");
-        await this.run("ip", ["-4", "route", "replace", "default", "dev",
-          group.interfaceName, "table", String(group.routingTable)]);
+        await this.run("ip", ["-4", "route", "replace", "default",
+          ...(group.transportMode === "backpack" ? ["via", group.backpackPeerIp!] : []),
+          "dev", group.interfaceName, "table", String(group.routingTable)]);
         if (!exact) await this.run("ip", ["-4", "rule", "add", "pref", pref,
           "from", group.clientCidr!, "lookup", String(group.routingTable)]);
       } else {
         if (exact) await this.run("ip", ["-4", "rule", "del", "pref", pref,
           "from", group.clientCidr!, "lookup", String(group.routingTable)]);
         const route = await this.routeTable(group.routingTable);
-        if (route.trim() === `default dev ${group.interfaceName}` ||
-            route.trim().startsWith(`default dev ${group.interfaceName} `)) {
-          await this.run("ip", ["-4", "route", "del", "default", "dev", group.interfaceName,
-            "table", String(group.routingTable)]);
+        if (route.includes(` dev ${group.interfaceName}`)) {
+          await this.run("ip", ["-4", "route", "flush", "table", String(group.routingTable)]);
         }
       }
     } else {
@@ -183,7 +197,9 @@ export class RouteTransport {
         if (enable) {
           assert(!current.trim() || current.includes(` dev ${group.interfaceName} `),
             "Client return route belongs to another service");
-          await this.run("ip", ["-4", "route", "replace", peer.clientCidr, "dev", group.interfaceName]);
+          await this.run("ip", ["-4", "route", "replace", peer.clientCidr,
+            ...(group.transportMode === "backpack" ? ["via", group.backpackPeerIp!] : []),
+            "dev", group.interfaceName]);
         } else if (current.includes(` dev ${group.interfaceName} `)) {
           await this.run("ip", ["-4", "route", "del", peer.clientCidr, "dev", group.interfaceName]);
         }
@@ -201,11 +217,18 @@ export class RouteTransport {
     const multipath = this.multipathServers.get(group.groupId);
     if (multipath) { multipath.socket.close(); this.multipathServers.delete(group.groupId); }
     await this.deactivate(group);
+    if (group.transportMode === "backpack") return;
     try { await this.run("ip", ["link", "del", "dev", group.interfaceName]); }
     catch { await this.run("ip", ["link", "show", "dev", group.interfaceName]).then(
       () => { throw new Error("Owned interface could not be removed"); }, () => undefined); }
   }
   async reconcile(groups: RouteGroup[]) {
+    // Preserve compatibility with desired-state fixtures and agents upgraded from
+    // versions that only supported the dedicated WireGuard route transport.
+    for (const group of groups) {
+      if (!group.transportMode) group.transportMode = "wireguard";
+      if (group.backpackPeerIp === undefined) group.backpackPeerIp = null;
+    }
     assert(groups.length <= 100 && new Set(groups.map((g) => g.groupId)).size === groups.length &&
       new Set(groups.map((g) => g.interfaceName)).size === groups.length,
       "Invalid route group set");
@@ -219,20 +242,30 @@ export class RouteTransport {
     }
     for (const group of groups) {
       let current = owned.find((item) => item.groupId === group.groupId);
-      if (!current) {
+      if (!current && group.transportMode === "wireguard") {
         try { await this.run("ip", ["link", "show", "dev", group.interfaceName]);
           throw new Error("Route interface already exists without ownership"); }
         catch (error: any) { if (error?.message === "Route interface already exists without ownership") throw error; }
         current = { groupId: group.groupId, configVersion: group.configVersion,
           interfaceName: group.interfaceName, role: group.role, clientCidr: group.clientCidr,
-          routingTable: group.routingTable, peers: group.peers };
+          routingTable: group.routingTable, peers: group.peers,
+          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp };
         owned.push(current);
         await this.save(owned);
         await this.run("ip", ["link", "add", "dev", group.interfaceName, "type", "wireguard"]);
-      } else {
+      } else if (current && group.transportMode === "wireguard") {
         try { await this.run("ip", ["link", "show", "dev", group.interfaceName]); }
         catch { await this.run("ip", ["link", "add", "dev", group.interfaceName, "type", "wireguard"]); }
       }
+      if (!current) {
+        await this.run("ip", ["link", "show", "dev", group.interfaceName]);
+        current = { groupId: group.groupId, configVersion: group.configVersion,
+          interfaceName: group.interfaceName, role: group.role, clientCidr: group.clientCidr,
+          routingTable: group.routingTable, peers: group.peers,
+          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp };
+        owned.push(current); await this.save(owned);
+      }
+      if (group.transportMode === "wireguard") {
       const privateKey = join(this.stateDir, "route-keys", `${group.groupId}.key`);
       await this.run("wg", ["set", group.interfaceName, "private-key", privateKey,
         "listen-port", group.role === "gateway" ? String(group.linkPort) : "0"]);
@@ -251,6 +284,7 @@ export class RouteTransport {
           "allowed-ips", "0.0.0.0/0", "endpoint", endpoint, "persistent-keepalive", "5"]);
       }
       await this.run("ip", ["link", "set", "dev", group.interfaceName, "up"]);
+      }
       const keys = new Map(group.multipathSessions.map((session) => {
         const key = Buffer.from(session.key, "base64");
         assert(/^[a-f0-9]{32}$/.test(session.sessionId) && key.length === 32,
@@ -261,7 +295,7 @@ export class RouteTransport {
       if (multipath && multipath.version !== group.configVersion) {
         multipath.socket.close(); this.multipathServers.delete(group.groupId); multipath = undefined;
       }
-      if (!multipath && group.phase === "active") {
+      if (!multipath && group.phase === "active" && group.transportMode === "wireguard") {
         const gatewayHost = group.gatewayEndpoint.replace(/:\d+$/, "");
         const socket = group.role === "gateway"
           ? await openMultipathGateway({ bindAddress: "0.0.0.0", bindPort: group.multipathRelayPort,
@@ -274,7 +308,7 @@ export class RouteTransport {
         this.multipathServers.set(group.groupId, multipath);
       }
       if (multipath) { multipath.keys.clear(); for (const [id, key] of keys) multipath.keys.set(id, key); }
-      if (group.role === "gateway" && !this.probeServers.has(group.groupId)) {
+      if (group.transportMode === "wireguard" && group.role === "gateway" && !this.probeServers.has(group.groupId)) {
         const server = createSocket("udp4");
         server.on("message", (payload, remote) => {
           if (payload.length === 16 && group.peers.some((peer) => peer.linkIp === remote.address)) {
@@ -299,6 +333,13 @@ export class RouteTransport {
     }
   }
   async health(group: RouteGroup): Promise<boolean> {
+    if (group.transportMode === "backpack") {
+      try {
+        await this.run("ip", ["link", "show", "dev", group.interfaceName]);
+        await this.run("ping", ["-I", group.interfaceName, "-c", "1", "-W", "2", group.backpackPeerIp!]);
+        return true;
+      } catch { return false; }
+    }
     const dump = await this.show("wg", ["show", group.interfaceName, "latest-handshakes"]);
     const seen = new Map(dump.trim().split("\n").map((line) => line.split(/\s+/) as [string, string]));
     const keys = group.role === "gateway" ? group.peers.map((p) => p.publicKey) : [group.gatewayPublicKey];

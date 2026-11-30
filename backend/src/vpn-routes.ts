@@ -130,7 +130,7 @@ export async function registerVpnRoutes(app: FastifyInstance) {
       pool.query(
         `SELECT g.id AS group_id, g.config_version::text
          FROM vpn_route_groups g
-         WHERE g.enabled = false
+         WHERE g.enabled = false AND g.transport_mode = 'wireguard'
            AND (g.gateway_node_id = $1 OR EXISTS (
              SELECT 1 FROM vpn_route_group_entries e
              WHERE e.group_id = g.id AND e.entry_node_id = $1
@@ -141,10 +141,16 @@ export async function registerVpnRoutes(app: FastifyInstance) {
     const transport = await pool.query<{
       group_id: string; config_version: string; gateway_node_id: string;
       link_cidr: string; link_port: number; routing_table: number; phase: string;
+      transport_mode: string; backpack_entry_interface: string | null;
+      backpack_gateway_interface: string | null; backpack_entry_peer: string | null;
+      backpack_gateway_peer: string | null;
       gateway_endpoint: string; entry_node_ids: string[];
       node_ids: string[]; public_keys: string[]; client_cidrs: string[]; gateway_listen_port: number;
     }>(`SELECT g.id AS group_id, g.config_version::text, g.gateway_node_id,
-               g.link_cidr::text, g.link_port, g.routing_table, g.phase,
+               g.link_cidr::text, g.link_port, g.routing_table, g.phase, g.transport_mode,
+               g.backpack_entry_interface, g.backpack_gateway_interface,
+               host(g.backpack_entry_peer) AS backpack_entry_peer,
+               host(g.backpack_gateway_peer) AS backpack_gateway_peer,
                gateway.public_endpoint AS gateway_endpoint,gateway.listen_port AS gateway_listen_port,
                array_agg(e.entry_node_id ORDER BY e.priority) AS entry_node_ids,
                array_agg(e.entry_node_id ORDER BY e.priority) || ARRAY[g.gateway_node_id] AS node_ids,
@@ -152,17 +158,18 @@ export async function registerVpnRoutes(app: FastifyInstance) {
                array_agg(n.tunnel_cidr::text ORDER BY e.priority) AS client_cidrs
         FROM vpn_route_groups g
         JOIN vpn_nodes gateway ON gateway.id = g.gateway_node_id
-        JOIN vpn_route_group_node_keys gk ON gk.group_id = g.id
+        LEFT JOIN vpn_route_group_node_keys gk ON gk.group_id = g.id
           AND gk.node_id = g.gateway_node_id AND gk.config_version = g.config_version
         JOIN vpn_route_group_entries e ON e.group_id = g.id
         JOIN vpn_nodes n ON n.id = e.entry_node_id
-        JOIN vpn_route_group_node_keys k ON k.group_id = g.id
+        LEFT JOIN vpn_route_group_node_keys k ON k.group_id = g.id
           AND k.node_id = e.entry_node_id AND k.config_version = g.config_version
         WHERE g.phase IN ('staging','active') AND
           (g.gateway_node_id = $1 OR EXISTS (SELECT 1 FROM vpn_route_group_entries m
             WHERE m.group_id = g.id AND m.entry_node_id = $1))
         GROUP BY g.id, gateway.public_endpoint, gateway.listen_port, gk.public_key
-        HAVING count(*) = (SELECT count(*) FROM vpn_route_group_entries x WHERE x.group_id = g.id)
+        HAVING g.transport_mode = 'backpack' OR count(k.public_key) =
+          (SELECT count(*) FROM vpn_route_group_entries x WHERE x.group_id = g.id)
         ORDER BY g.id`, [identity.nodeId]);
     const multipath = await pool.query<{ route_group_id: string; session_id: string; key: Buffer }>(
       `SELECT s.route_group_id,replace(s.connection_group_id::text,'-','') AS session_id,
@@ -179,8 +186,14 @@ export async function registerVpnRoutes(app: FastifyInstance) {
       route_group_drafts: routeGroupDrafts.rows,
       route_groups: transport.rows.map((g) => ({
         group_id: g.group_id, config_version: g.config_version, phase: g.phase,
+        transport_mode: g.transport_mode,
         role: identity.nodeId === g.gateway_node_id ? "gateway" : "entry",
-        interface_name: `hcr${g.group_id.replace(/-/g, "").slice(0, 11)}`,
+        interface_name: g.transport_mode === "backpack"
+          ? (identity.nodeId === g.gateway_node_id ? g.backpack_gateway_interface : g.backpack_entry_interface)
+          : `hcr${g.group_id.replace(/-/g, "").slice(0, 11)}`,
+        backpack_peer_ip: g.transport_mode === "backpack"
+          ? (identity.nodeId === g.gateway_node_id ? g.backpack_gateway_peer : g.backpack_entry_peer)
+          : null,
         link_address: `${ipv4Link(g.link_cidr, identity.nodeId === g.gateway_node_id ? 1 :
           g.entry_node_ids.indexOf(identity.nodeId) + 2)}/24`,
         gateway_link_ip: ipv4Link(g.link_cidr, 1), gateway_endpoint: g.gateway_endpoint,

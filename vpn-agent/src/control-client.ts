@@ -82,11 +82,16 @@ export class ControlClient {
   async heartbeat(input: {
     agentVersion: string; publicEndpoint: string; publicKey: string;
     capacityPeers: number; currentPeers: number; loadPercent: number;
+    backpackLinks: Array<{ interfaceName: string; network: string; localIp: string;
+      peerIp: string; reachable: boolean; latencyMs: number | null }>;
   }) {
     return this.request<{ status: string; config_version: string }>("/api/v1/vpn-agent/heartbeat", {
       agent_version: input.agentVersion, public_endpoint: input.publicEndpoint,
       public_key: input.publicKey, capacity_peers: input.capacityPeers,
       current_peers: input.currentPeers, load_percent: input.loadPercent,
+      backpack_links: input.backpackLinks.map((link) => ({ interface_name: link.interfaceName,
+        network: link.network, local_ip: link.localIp, peer_ip: link.peerIp,
+        reachable: link.reachable, latency_ms: link.latencyMs })),
     });
   }
 
@@ -112,7 +117,9 @@ export class ControlClient {
       })),
       routeGroups: (data.route_groups ?? []).map((g: any): RouteGroup => ({
         groupId: g.group_id, configVersion: g.config_version, phase: g.phase,
+        transportMode: g.transport_mode ?? "wireguard",
         role: g.role, interfaceName: g.interface_name, linkAddress: g.link_address,
+        backpackPeerIp: g.backpack_peer_ip ?? null,
         gatewayLinkIp: g.gateway_link_ip, gatewayEndpoint: g.gateway_endpoint,
         linkPort: g.link_port, routingTable: g.routing_table, clientCidr: g.client_cidr,
         multipathRelayPort: g.multipath_relay_port,
