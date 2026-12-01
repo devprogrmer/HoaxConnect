@@ -13,7 +13,7 @@ public sealed record ConnectRequest(
     string Generation,
     IReadOnlyList<string> ApplicationPaths,
     IReadOnlyList<TunnelAuthorization> Authorizations,
-    MultipathAuthorization Multipath)
+    MultipathAuthorization? Multipath)
 {
     public DateTimeOffset LeaseExpiresAt => Authorizations.Min(item => item.LeaseExpiresAt);
 }

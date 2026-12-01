@@ -9,17 +9,21 @@ public static class SingBoxConfigBuilder
 {
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true };
 
-    public static string Build(ConnectRequest request, TunnelIdentity identity, int multipathPort)
+    public static string Build(ConnectRequest request, TunnelIdentity identity, int? multipathPort)
     {
-        if (request.Authorizations.Count is < 2 or > 5)
-            throw new InvalidDataException("Two to five independent entry paths are required.");
+        if (request.Authorizations.Count is < 1 or > 5)
+            throw new InvalidDataException("One to five entry paths are required.");
+        if (request.Multipath is null && request.Authorizations.Count != 1)
+            throw new InvalidDataException("Direct mode requires exactly one entry path.");
         if (request.Authorizations.Any(item => item.DnsServers.Count == 0))
             throw new InvalidDataException("At least one VPN DNS server is required.");
         foreach (var authorization in request.Authorizations) ParseEndpoint(authorization.Endpoint);
         var endpointTags = new[] { "wg-multipath" };
         var endpoints = request.Authorizations.Take(1).Select((authorization, index) =>
         {
-            var host = "127.0.0.1"; var port = multipathPort;
+            var parsed = ParseEndpoint(authorization.Endpoint);
+            var host = multipathPort.HasValue ? "127.0.0.1" : parsed.Host;
+            var port = multipathPort ?? parsed.Port;
             var assignedAddress = authorization.AssignedAddress.Contains('/')
                 ? authorization.AssignedAddress
                 : authorization.AssignedAddress + (authorization.AssignedAddress.Contains(':') ? "/128" : "/32");

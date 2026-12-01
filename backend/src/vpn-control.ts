@@ -28,6 +28,8 @@ type NodeRow = {
   tunnel_cidr: string;
   dns_servers: string[];
   agent_config_version: string;
+  client_endpoint?: string;
+  route_group_id?: string;
 };
 
 function result(row: NodeRow & {
@@ -37,7 +39,7 @@ function result(row: NodeRow & {
 }): VpnAuthorization {
   return {
     vpn_session_id: row.vpn_session_id,
-    node: { id: row.id, endpoint: row.public_endpoint, public_key: row.public_key },
+    node: { id: row.id, endpoint: row.client_endpoint ?? row.public_endpoint, public_key: row.public_key },
     client: { assigned_ip: row.assigned_ip, dns_servers: row.dns_servers },
     lease_expires_at: row.lease_expires_at.toISOString(),
   };
@@ -131,11 +133,19 @@ export async function authorizeVpnSession(
     `SELECT s.id AS vpn_session_id, host(s.assigned_ip) AS assigned_ip,
             s.lease_expires_at, s.client_public_key, n.id, n.public_endpoint,
             n.public_key, n.tunnel_cidr::text,
+            COALESCE(ingress.public_endpoint, n.public_endpoint) AS client_endpoint,
+            s.route_group_id,
             ARRAY(SELECT host(value) FROM unnest(n.dns_servers) AS value) AS dns_servers,
             n.agent_config_version::text,
             (n.enabled AND n.status = 'online' AND
              n.last_seen_at > now() - interval '90 seconds') AS node_available
      FROM vpn_sessions s JOIN vpn_nodes n ON n.id = s.vpn_node_id
+     LEFT JOIN vpn_route_groups rg ON rg.id = s.route_group_id
+     LEFT JOIN LATERAL (
+       SELECT entry_node.public_endpoint FROM vpn_route_group_entries route_entry
+       JOIN vpn_nodes entry_node ON entry_node.id = route_entry.entry_node_id
+       WHERE route_entry.group_id = rg.id ORDER BY route_entry.priority LIMIT 1
+     ) ingress ON true
      WHERE s.device_id = $1 AND s.status IN ${liveStatuses}
        AND s.lease_expires_at > now()
      FOR UPDATE OF s`,
@@ -163,23 +173,38 @@ export async function authorizeVpnSession(
   }
 
   const node = await client.query<NodeRow>(
-    `SELECT id, public_endpoint, public_key, tunnel_cidr::text,
-            ARRAY(SELECT host(value) FROM unnest(dns_servers) AS value) AS dns_servers,
-            agent_config_version::text
-     FROM vpn_nodes
-     WHERE enabled AND status = 'online'
-       AND last_seen_at > now() - interval '90 seconds'
-       AND (current_peers < capacity_peers OR EXISTS (
+    `SELECT gateway.id, gateway.public_endpoint, gateway.public_key,
+            gateway.tunnel_cidr::text,
+            ARRAY(SELECT host(value) FROM unnest(gateway.dns_servers) AS value) AS dns_servers,
+            gateway.agent_config_version::text, ingress.public_endpoint AS client_endpoint,
+            route.id AS route_group_id
+     FROM vpn_route_groups route
+     JOIN vpn_nodes gateway ON gateway.id = route.gateway_node_id
+     JOIN LATERAL (
+       SELECT entry_node.id, entry_node.public_endpoint
+       FROM vpn_route_group_entries route_entry
+       JOIN vpn_nodes entry_node ON entry_node.id = route_entry.entry_node_id
+       WHERE route_entry.group_id = route.id AND entry_node.enabled = true
+         AND entry_node.status = 'online' AND entry_node.last_seen_at > now() - interval '90 seconds'
+       ORDER BY route_entry.priority LIMIT 1
+     ) ingress ON true
+     WHERE route.transport_mode = 'backpack' AND route.enabled = true AND route.phase = 'active'
+       AND gateway.enabled AND gateway.status = 'online'
+       AND gateway.last_seen_at > now() - interval '90 seconds'
+       AND (gateway.current_peers < gateway.capacity_peers OR EXISTS (
          SELECT 1 FROM vpn_sessions stale
-         WHERE stale.vpn_node_id = vpn_nodes.id
+         WHERE stale.vpn_node_id = gateway.id
            AND stale.status IN ${liveStatuses}
            AND stale.lease_expires_at <= now()
        ))
-       AND tunnel_cidr IS NOT NULL AND listen_port IS NOT NULL
-       AND ($1::text IS NULL OR country_code = $1)
-       AND ($2::text IS NULL OR region = $2)
-     ORDER BY load_percent, current_peers, last_seen_at DESC
-     LIMIT 1 FOR UPDATE SKIP LOCKED`,
+       AND gateway.tunnel_cidr IS NOT NULL AND gateway.listen_port IS NOT NULL
+       AND ($1::text IS NULL OR gateway.country_code = $1)
+       AND ($2::text IS NULL OR gateway.region = $2)
+       AND (SELECT count(*) FROM vpn_route_group_reports report
+         WHERE report.group_id = route.id AND report.config_version = route.config_version
+           AND report.healthy = true AND report.reported_at > now() - interval '90 seconds') = 2
+     ORDER BY gateway.load_percent, gateway.current_peers, gateway.last_seen_at DESC
+     LIMIT 1 FOR UPDATE OF gateway SKIP LOCKED`,
     [input.countryCode ?? null, input.region ?? null],
   );
   const selected = node.rows[0];
@@ -239,12 +264,12 @@ export async function authorizeVpnSession(
   const session = await client.query<{ id: string; lease_expires_at: Date }>(
     `INSERT INTO vpn_sessions (user_id, device_id, auth_session_id, subscription_id,
        vpn_node_id, vpn_peer_id, client_public_key, assigned_ip, status,
-       config_version, lease_expires_at)
+       config_version, lease_expires_at, route_group_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'provisioning', $9,
-       now() + interval '5 minutes') RETURNING id, lease_expires_at`,
+       now() + interval '5 minutes', $10) RETURNING id, lease_expires_at`,
     [auth.userId, auth.deviceId, auth.sessionId, entitlement.id, selected.id,
       peer.rows[0]!.id, input.clientPublicKey, address.rows[0].assigned_ip,
-      Number(selected.agent_config_version)],
+      Number(selected.agent_config_version), selected.route_group_id],
   );
   return result({ ...selected, vpn_session_id: session.rows[0]!.id,
     assigned_ip: address.rows[0].assigned_ip,
@@ -293,7 +318,7 @@ export async function authorizeVpnMultiSession(
     `WITH chosen_group AS (
        SELECT g.id FROM vpn_route_groups g
        JOIN vpn_nodes preferred_gateway ON preferred_gateway.id = g.gateway_node_id
-       WHERE g.enabled = true AND g.phase = 'active'
+       WHERE g.enabled = true AND g.phase = 'active' AND g.transport_mode = 'wireguard'
          AND preferred_gateway.country_code <> 'IR'
          AND ($2::text IS NULL OR preferred_gateway.country_code = $2)
          AND ($3::text IS NULL OR preferred_gateway.region = $3)

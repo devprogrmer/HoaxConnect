@@ -52,7 +52,8 @@ done
 node - "$tmp" "$id" "$entry_public" "$gateway_public" <<'JS'
 const fs = require('fs');
 const [tmp,id,entryKey,gatewayKey] = process.argv.slice(2);
-const common = {groupId:id,configVersion:'1',phase:'staging',interfaceName:'hcr124e9e6b246',
+const common = {groupId:id,configVersion:'1',phase:'staging',transportMode:'wireguard',
+  interfaceName:'hcr124e9e6b246',backpackPeerIp:null,backpackLocalIp:null,publicIngressPort:51820,
   gatewayLinkIp:'10.253.17.1',gatewayEndpoint:'198.18.0.2:51820',linkPort:51830,
   multipathRelayPort:51831,gatewayClientPort:51820,multipathSessions:[],
   routingTable:20101,gatewayPublicKey:gatewayKey,

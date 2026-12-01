@@ -8,6 +8,19 @@ namespace HoaxConnect.Service.Tests;
 public sealed class SingBoxConfigBuilderTests
 {
     [Fact]
+    public void DirectModeUsesTheIranPublicEndpointWithoutALocalRelay()
+    {
+        var authorization = new TunnelAuthorization("185.231.181.155:51820", new string('B', 44),
+            "10.88.1.2", ["1.1.1.1"], DateTimeOffset.UtcNow.AddMinutes(5));
+        var request = new ConnectRequest("generation-direct", [@"C:\Games\One.exe"], [authorization], null);
+        using var config = JsonDocument.Parse(SingBoxConfigBuilder.Build(request,
+            new TunnelIdentity("public", new string('A', 44)), null));
+        var peer = config.RootElement.GetProperty("endpoints")[0].GetProperty("peers")[0];
+        Assert.Equal("185.231.181.155", peer.GetProperty("address").GetString());
+        Assert.Equal(51820, peer.GetProperty("port").GetInt32());
+    }
+
+    [Fact]
     public void RoutesOnlySelectedProcessesAndProtectsDnsOnWindows()
     {
         var request = new ConnectRequest(

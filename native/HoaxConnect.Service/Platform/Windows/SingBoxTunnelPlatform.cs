@@ -37,9 +37,14 @@ public sealed class SingBoxTunnelPlatform(
         VerifyEngine();
         SecureStateDirectory();
         var identity = await identities.GetIdentityAsync(cancellationToken);
-        _multipath = new AdaptiveMultipathProxy(request.Multipath);
-        _multipath.Start();
-        var configuration = SingBoxConfigBuilder.Build(request, identity, _multipath.LocalPort);
+        int? multipathPort = null;
+        if (request.Multipath is not null)
+        {
+            _multipath = new AdaptiveMultipathProxy(request.Multipath);
+            _multipath.Start();
+            multipathPort = _multipath.LocalPort;
+        }
+        var configuration = SingBoxConfigBuilder.Build(request, identity, multipathPort);
         var temporary = ConfigurationPath + ".tmp";
         await File.WriteAllTextAsync(temporary, configuration, cancellationToken);
         File.Move(temporary, ConfigurationPath, true);

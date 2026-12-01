@@ -143,7 +143,7 @@ sudoedit deploy/vpn-node.env
 `HOAXCONNECT_WG_ADDRESS` را طبق جدول، و
 `HOAXCONNECT_EGRESS_INTERFACE` را نام بعد از `dev` در `ip route show default`
 قرار دهید. قبل از اجرا، UDP 51820 را در فایروال شرکت میزبان و سیستم باز کنید.
-پورت لینک Route Group، مثلاً UDP 51830، روی خروجی هم باید باز باشد.
+در حالت Backpack فقط پورت WireGuard عمومی ایران، معمولاً UDP 51820، دریافت می‌شود و از داخل تونل به `hcx0` خروجی فوروارد می‌شود؛ WireGuard دوم و پورت 51830 لازم نیست.
 
 ```bash
 sudo docker compose -f deploy/vpn-node.compose.yml config -q
@@ -164,7 +164,7 @@ sudo docker compose -f deploy/vpn-node.compose.yml up -d --force-recreate
 
 وقتی همهٔ Nodeها در پنل Online شدند، در **Network → Route groups → Add
 group** خروجی و ورودی‌های ایران را انتخاب کنید. برای لینک یک `/24` یکتا، مثلاً
-`10.253.17.0/24`، و UDP port خروجی، مثلاً `51830`، وارد کنید. ترتیب دکمه‌ها:
+در حالت Backpack، نود ایران و خروجی را انتخاب کنید و روی **Discover & test Backpack tunnels** بزنید. یکی از مسیرهای سالم را انتخاب کنید. Endpoint تحویلی به کاربر IP ایران است و Peer روی خروجی ساخته می‌شود. ترتیب دکمه‌ها:
 **Check health → Stage → Check health (handshake تازه) → Activate**.
 دکمهٔ **Auto tunnel** همین ترتیب را پس از آماده‌شدن کلیدها و handshakeها
 انجام می‌دهد و اگر مسیر آماده نشد، گروه Stage شده را Disable می‌کند.

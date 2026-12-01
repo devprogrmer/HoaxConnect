@@ -77,7 +77,7 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
         var input = request.Params.Deserialize<ConnectInput>(JsonOptions) ?? throw new InvalidDataException();
         var paths = ExecutablePathValidator.Validate(input.ApplicationPaths);
         var authorization = input.Authorization ?? throw new InvalidDataException();
-        if (authorization.Paths is not { Count: >= 2 and <= 5 }) throw new InvalidDataException();
+        if (authorization.Paths is not { Count: >= 1 and <= 5 }) throw new InvalidDataException();
         var tunnelAuthorizations = authorization.Paths.Select(item =>
         {
             var node = item.Node ?? throw new InvalidDataException();
@@ -87,10 +87,13 @@ public sealed class ControlProtocolHandler(TunnelCoordinator coordinator, ITunne
                 Required(client.AssignedIp), client.DnsServers is { Count: > 0 }
                     ? client.DnsServers : throw new InvalidDataException(), lease);
         }).ToArray();
-        var multipath = authorization.Multipath ?? throw new InvalidDataException();
+        MultipathAuthorization? multipath = null;
+        if (authorization.Multipath is { } requestedMultipath)
+            multipath = new MultipathAuthorization(Required(requestedMultipath.SessionId), Required(requestedMultipath.Key),
+                requestedMultipath.Relays is { Count: >= 2 and <= 5 } ? requestedMultipath.Relays : throw new InvalidDataException());
+        if (multipath is null && tunnelAuthorizations.Length != 1) throw new InvalidDataException();
         await coordinator.ConnectAsync(new ConnectRequest(Required(input.Generation), paths, tunnelAuthorizations,
-            new MultipathAuthorization(Required(multipath.SessionId), Required(multipath.Key),
-                multipath.Relays is { Count: >= 2 and <= 5 } ? multipath.Relays : throw new InvalidDataException())), cancellationToken);
+            multipath), cancellationToken);
         return ControlResponse.Success(request.Id, coordinator.Status);
     }
 
