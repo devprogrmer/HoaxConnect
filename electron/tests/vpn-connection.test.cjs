@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 const {
   createVpnConnection,
@@ -252,4 +254,11 @@ test("disconnect cleans local routing before a slow Backend revocation", async (
   assert.deepEqual(calls, ["local-clean", "remote-start"]);
   releaseRemote();
   await pending;
+});
+
+
+test("Electron main wires the single-path VPN authorizer expected by the connection owner", () => {
+  const main = readFileSync(join(__dirname, "../main.cjs"), "utf8");
+  assert.match(main, /api:\s*\{\s*authorize:\s*\(input\)\s*=>\s*authOwner\.authorizeVpn\(input\)/);
+  assert.doesNotMatch(main, /authorizeMulti:\s*\(input\)\s*=>\s*authOwner\.authorizeVpnMulti/);
 });
