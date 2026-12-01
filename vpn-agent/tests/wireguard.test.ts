@@ -37,14 +37,15 @@ test("Linux adapter invokes only fixed binaries with argument arrays and owns on
   } finally { await rm(state, { recursive: true, force: true }); }
 });
 
-test("container launcher drops to node with only NET_ADMIN after startup", async () => {
+test("container launcher drops to node with only the network capabilities required by the agent", async () => {
   const dockerfile = await readFile(new URL("../Dockerfile", import.meta.url), "utf8");
   const compose = await readFile(new URL("../../deploy/vpn-node.compose.yml", import.meta.url), "utf8");
   assert.match(dockerfile, /setpriv/);
   assert.match(dockerfile, /--reuid", "1000/);
-  assert.match(dockerfile, /--ambient-caps", "\+net_admin/);
+  assert.match(dockerfile, /iputils-ping/);
+  assert.match(dockerfile, /--ambient-caps", "\+net_admin,\+net_raw/);
   assert.match(dockerfile, /--no-new-privs/);
-  for (const capability of ["NET_ADMIN", "SETUID", "SETGID", "SETPCAP"]) {
+  for (const capability of ["NET_ADMIN", "NET_RAW", "SETUID", "SETGID", "SETPCAP"]) {
     assert.match(compose, new RegExp(`- ${capability}`));
   }
 });
