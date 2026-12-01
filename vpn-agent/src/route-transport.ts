@@ -11,7 +11,8 @@ export type RouteGroup = {
   groupId: string; configVersion: string; phase: "staging" | "active";
   transportMode: "wireguard" | "backpack";
   role: "entry" | "gateway"; interfaceName: string;
-  backpackPeerIp: string | null;
+  backpackPeerIp: string | null; backpackLocalIp: string | null;
+  publicIngressPort: number;
   linkAddress: string; gatewayLinkIp: string; gatewayEndpoint: string;
   linkPort: number; routingTable: number; clientCidr: string | null;
   gatewayPublicKey: string;
@@ -21,6 +22,7 @@ export type RouteGroup = {
 };
 type Owned = { groupId: string; configVersion: string; interfaceName: string;
   transportMode: "wireguard" | "backpack"; backpackPeerIp: string | null;
+  backpackLocalIp: string | null; publicIngressPort: number; gatewayClientPort: number;
   role: "entry" | "gateway"; routingTable: number; clientCidr: string | null;
   peers: RouteGroup["peers"] };
 const keyPattern = /^[A-Za-z0-9+/]{43}=$/;
@@ -42,13 +44,15 @@ function validate(group: RouteGroup) {
   assert(group.transportMode === "wireguard" ? group.interfaceName ===
     `hcr${group.groupId.replace(/-/g, "").slice(0, 11)}` :
     /^[A-Za-z0-9_.-]{1,15}$/.test(group.interfaceName) &&
-      Boolean(group.backpackPeerIp && validIp(group.backpackPeerIp)), "Invalid route interface");
+      Boolean(group.backpackPeerIp && validIp(group.backpackPeerIp) &&
+        group.backpackLocalIp && validIp(group.backpackLocalIp)), "Invalid route interface");
   assert(/^[1-9]\d*$/.test(group.configVersion) &&
     (group.phase === "staging" || group.phase === "active"), "Invalid route phase");
   assert((group.role === "entry" || group.role === "gateway") &&
     validIp(group.gatewayLinkIp) && cidr.test(group.linkAddress) &&
     validIp(group.linkAddress.split("/")[0]!), "Invalid link address");
   assert(Number.isInteger(group.linkPort) && group.linkPort >= 1 && group.linkPort <= 65535 &&
+    Number.isInteger(group.publicIngressPort) && group.publicIngressPort >= 1 && group.publicIngressPort <= 65535 &&
     Number.isInteger(group.multipathRelayPort) && group.multipathRelayPort >= 1 && group.multipathRelayPort <= 65535 &&
     Number.isInteger(group.gatewayClientPort) && group.gatewayClientPort >= 1 && group.gatewayClientPort <= 65535 &&
     group.multipathSessions.length <= 10_000 &&
@@ -70,7 +74,8 @@ export class RouteTransport {
   private readonly probeServers = new Map<string, Socket>();
   private readonly multipathServers = new Map<string, { socket: Socket; keys: Map<string, Buffer>; version: string }>();
   constructor(private readonly stateDir: string, private readonly clientInterface: string,
-    private readonly egressInterface: string, private readonly run: CommandRunner = defaultRunner) {
+    private readonly egressInterface: string, private readonly run: CommandRunner = defaultRunner,
+    private readonly readForwarding = async () => (await readFile("/proc/sys/net/ipv4/ip_forward", "utf8")).trim()) {
     assert(/^[A-Za-z0-9_.:-]{1,15}$/.test(clientInterface) &&
       /^[A-Za-z0-9_.:-]{1,15}$/.test(egressInterface), "Invalid local interface");
     this.file = join(stateDir, "route-transport-owned.json");
@@ -82,6 +87,8 @@ export class RouteTransport {
       for (const item of data) {
         if (!item.transportMode) item.transportMode = "wireguard";
         if (item.backpackPeerIp === undefined) item.backpackPeerIp = null;
+        if (item.backpackLocalIp === undefined) item.backpackLocalIp = null;
+        if (item.publicIngressPort === undefined) item.publicIngressPort = item.gatewayClientPort ?? 51820;
         assert(uuid.test(item.groupId) && (item.transportMode === "wireguard" ?
           item.interfaceName === `hcr${item.groupId.replace(/-/g, "").slice(0, 11)}` :
           item.transportMode === "backpack" && /^[A-Za-z0-9_.-]{1,15}$/.test(item.interfaceName)) &&
@@ -163,6 +170,76 @@ export class RouteTransport {
       await this.ownedRule(`${marker}-${suffix}`, enable ? "add" : "delete", args);
     }
   }
+  private async backpackNat(group: Owned, enable: boolean) {
+    if (group.role !== "entry") return;
+    try { await this.run("nft", ["list", "table", "inet", "hoaxconnect_ingress"]); }
+    catch {
+      if (!enable) return;
+      await this.run("nft", ["add", "table", "inet", "hoaxconnect_ingress"]);
+    }
+    for (const [chain, hook, priority] of [
+      ["prerouting", "prerouting", "dstnat"], ["postrouting", "postrouting", "srcnat"],
+    ] as const) {
+      try { await this.run("nft", ["list", "chain", "inet", "hoaxconnect_ingress", chain]); }
+      catch {
+        if (!enable) continue;
+        await this.run("nft", ["add", "chain", "inet", "hoaxconnect_ingress", chain,
+          "{", "type", "nat", "hook", hook, "priority", priority, ";", "policy", "accept", ";", "}"]);
+      }
+    }
+    const marker = `hoaxconnect-ingress-${group.groupId.slice(0, 8)}`;
+    const preRules = await this.show("nft", ["-a", "list", "chain", "inet", "hoaxconnect_ingress", "prerouting"]);
+    const preLine = preRules.split("\n").find((row) => row.includes(`comment "${marker}-dnat"`));
+    if (enable && !preLine) await this.run("nft", ["add", "rule", "inet", "hoaxconnect_ingress",
+      "prerouting", "iifname", this.egressInterface, "udp", "dport", String(group.publicIngressPort),
+      "dnat", "ip", "to", `${group.backpackPeerIp}:${group.gatewayClientPort}`, "comment", `${marker}-dnat`]);
+    const postRules = await this.show("nft", ["-a", "list", "chain", "inet", "hoaxconnect_ingress", "postrouting"]);
+    const postLine = postRules.split("\n").find((row) => row.includes(`comment "${marker}-snat"`));
+    if (enable && !postLine) await this.run("nft", ["add", "rule", "inet", "hoaxconnect_ingress",
+      "postrouting", "oifname", group.interfaceName, "ip", "daddr", group.backpackPeerIp!,
+      "udp", "dport", String(group.gatewayClientPort), "snat", "ip", "to", group.backpackLocalIp!,
+      "comment", `${marker}-snat`]);
+    for (const [chain, line] of [["prerouting", preLine], ["postrouting", postLine]] as const) {
+      if (enable || !line) continue;
+      const handle = line.match(/# handle (\d+)\s*$/)?.[1];
+      assert(Boolean(handle), "Missing owned ingress NAT handle");
+      await this.run("nft", ["delete", "rule", "inet", "hoaxconnect_ingress",
+        chain, "handle", handle!]);
+    }
+  }
+  private async backpackForwarding(group: Owned, enable: boolean) {
+    if (group.role !== "entry") return;
+    const edges: Array<[string, string[]]> = [
+      ["out", ["iifname", this.egressInterface, "oifname", group.interfaceName,
+        "ip", "daddr", group.backpackPeerIp!, "udp", "dport", String(group.gatewayClientPort)]],
+      ["in", ["iifname", group.interfaceName, "oifname", this.egressInterface,
+        "ct", "state", "established,related"]],
+    ];
+    for (const [suffix, args] of edges) await this.ownedRule(
+      `hoaxconnect-ingress-${group.groupId.slice(0, 8)}-${suffix}`,
+      enable ? "add" : "delete", args);
+  }
+  private async backpackRoute(group: Owned, enable: boolean) {
+    if (group.role !== "gateway") return;
+    const pref = String(group.routingTable + 10000);
+    const existing = await this.show("ip", ["-4", "rule", "show"]);
+    const exact = existing.split("\n").some((line) => line.startsWith(`${pref}:`) &&
+      line.includes(`from ${group.backpackLocalIp}/32 lookup ${group.routingTable}`));
+    if (enable) {
+      assert(!existing.split("\n").some((line) => line.startsWith(`${pref}:`) && !exact),
+        "Backpack return rule priority belongs to another service");
+      await this.run("ip", ["-4", "route", "replace", "default", "via", group.backpackPeerIp!,
+        "dev", group.interfaceName, "table", String(group.routingTable)]);
+      if (!exact) await this.run("ip", ["-4", "rule", "add", "pref", pref,
+        "from", `${group.backpackLocalIp}/32`, "lookup", String(group.routingTable)]);
+    } else {
+      if (exact) await this.run("ip", ["-4", "rule", "del", "pref", pref,
+        "from", `${group.backpackLocalIp}/32`, "lookup", String(group.routingTable)]);
+      const route = await this.routeTable(group.routingTable);
+      if (route.includes(` dev ${group.interfaceName}`))
+        await this.run("ip", ["-4", "route", "flush", "table", String(group.routingTable)]);
+    }
+  }
   private async route(group: Owned, enable: boolean) {
     if (group.role === "entry") {
       const pref = String(group.routingTable + 10000);
@@ -207,6 +284,12 @@ export class RouteTransport {
     }
   }
   private async deactivate(group: Owned) {
+    if (group.transportMode === "backpack") {
+      await this.backpackNat(group, false);
+      await this.backpackForwarding(group, false);
+      await this.backpackRoute(group, false);
+      return;
+    }
     await this.route(group, false);
     await this.nat(group, false);
     await this.forwarding(group, false);
@@ -228,6 +311,7 @@ export class RouteTransport {
     for (const group of groups) {
       if (!group.transportMode) group.transportMode = "wireguard";
       if (group.backpackPeerIp === undefined) group.backpackPeerIp = null;
+      if (group.backpackLocalIp === undefined) group.backpackLocalIp = null;
     }
     assert(groups.length <= 100 && new Set(groups.map((g) => g.groupId)).size === groups.length &&
       new Set(groups.map((g) => g.interfaceName)).size === groups.length,
@@ -249,7 +333,9 @@ export class RouteTransport {
         current = { groupId: group.groupId, configVersion: group.configVersion,
           interfaceName: group.interfaceName, role: group.role, clientCidr: group.clientCidr,
           routingTable: group.routingTable, peers: group.peers,
-          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp };
+          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp,
+          backpackLocalIp: group.backpackLocalIp, publicIngressPort: group.publicIngressPort,
+          gatewayClientPort: group.gatewayClientPort };
         owned.push(current);
         await this.save(owned);
         await this.run("ip", ["link", "add", "dev", group.interfaceName, "type", "wireguard"]);
@@ -262,7 +348,9 @@ export class RouteTransport {
         current = { groupId: group.groupId, configVersion: group.configVersion,
           interfaceName: group.interfaceName, role: group.role, clientCidr: group.clientCidr,
           routingTable: group.routingTable, peers: group.peers,
-          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp };
+          transportMode: group.transportMode, backpackPeerIp: group.backpackPeerIp,
+          backpackLocalIp: group.backpackLocalIp, publicIngressPort: group.publicIngressPort,
+          gatewayClientPort: group.gatewayClientPort };
         owned.push(current); await this.save(owned);
       }
       if (group.transportMode === "wireguard") {
@@ -324,11 +412,17 @@ export class RouteTransport {
         } catch (error) { server.close(); throw error; }
       }
       if (group.phase === "active") {
-        const forwarding = (await readFile("/proc/sys/net/ipv4/ip_forward", "utf8")).trim();
+        const forwarding = await this.readForwarding();
         assert(forwarding === "1", "Host IPv4 forwarding must be enabled");
-        await this.forwarding(current, true);
-        await this.nat(current, true);
-        await this.route(current, true);
+        if (group.transportMode === "backpack") {
+          await this.backpackNat(current, true);
+          await this.backpackForwarding(current, true);
+          await this.backpackRoute(current, true);
+        } else {
+          await this.forwarding(current, true);
+          await this.nat(current, true);
+          await this.route(current, true);
+        }
       } else await this.deactivate(current);
     }
   }
@@ -337,6 +431,10 @@ export class RouteTransport {
       try {
         await this.run("ip", ["link", "show", "dev", group.interfaceName]);
         await this.run("ping", ["-I", group.interfaceName, "-c", "1", "-W", "2", group.backpackPeerIp!]);
+        if (group.role === "gateway") {
+          const port = (await this.run("wg", ["show", this.clientInterface, "listen-port"])).stdout.trim();
+          if (port !== String(group.gatewayClientPort)) return false;
+        }
         return true;
       } catch { return false; }
     }

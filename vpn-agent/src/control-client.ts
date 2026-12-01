@@ -120,6 +120,8 @@ export class ControlClient {
         transportMode: g.transport_mode ?? "wireguard",
         role: g.role, interfaceName: g.interface_name, linkAddress: g.link_address,
         backpackPeerIp: g.backpack_peer_ip ?? null,
+        backpackLocalIp: g.backpack_local_ip ?? null,
+        publicIngressPort: g.public_ingress_port ?? g.gateway_client_port,
         gatewayLinkIp: g.gateway_link_ip, gatewayEndpoint: g.gateway_endpoint,
         linkPort: g.link_port, routingTable: g.routing_table, clientCidr: g.client_cidr,
         multipathRelayPort: g.multipath_relay_port,

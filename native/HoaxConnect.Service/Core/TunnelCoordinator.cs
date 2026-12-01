@@ -31,8 +31,8 @@ public sealed class TunnelCoordinator(ITunnelPlatform platform)
             if (_status.Status == "connected")
                 throw new StaleGenerationException();
 
-            if (request.Authorizations.Count is < 2 or > 5)
-                throw new InvalidDataException("Two to five tunnel paths are required.");
+            if (request.Authorizations.Count is < 1 or > 5)
+                throw new InvalidDataException("One to five tunnel paths are required.");
             _status = new("connecting", request.Generation, request.LeaseExpiresAt);
             try
             {

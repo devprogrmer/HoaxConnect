@@ -64,6 +64,27 @@ public sealed class ProtocolHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptsOneDirectWireGuardPathWithoutMultipathRelayMaterial()
+    {
+        var platform = new FakePlatform();
+        var coordinator = new TunnelCoordinator(platform);
+        await coordinator.InitializeAsync(CancellationToken.None);
+        var handler = new ControlProtocolHandler(coordinator, new FixedIdentityProvider());
+        var connected = await Send(handler, "connect", new
+        {
+            generation = "direct-generation",
+            applicationPaths = new[] { _executable },
+            authorization = new { paths = new[] { new {
+                node = new { endpoint = "185.231.181.155:51820", public_key = new string('A', 44) },
+                client = new { assigned_ip = "10.88.1.2", dns_servers = new[] { "1.1.1.1" } },
+                lease_expires_at = "2030-01-01T00:05:00.000Z" } }, multipath = (object?)null }
+        });
+        Assert.True(connected.Ok);
+        Assert.Null(platform.LastRequest!.Multipath);
+        Assert.Single(platform.LastRequest.Authorizations);
+    }
+
+    [Fact]
     public async Task RejectsUnknownVersionMethodAndInvalidPayloadWithoutLeakingDetails()
     {
         var coordinator = new TunnelCoordinator(new FakePlatform());

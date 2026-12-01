@@ -97,7 +97,7 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
       const work = (async () => {
         try {
           const identity = await service.identity();
-          const authorization = await api.authorizeMulti({
+          const authorization = await api.authorize({
             clientPublicKey: identity.publicKey, pathCount: input?.pathCount ?? 2,
             ...(input?.countryCode ? { countryCode: input.countryCode } : {}),
             ...(input?.region ? { region: input.region } : {}),
@@ -106,16 +106,13 @@ function createVpnConnection({ api, service, clock = defaultClock }) {
           await service.connect({
             generation,
             applicationPaths,
-            authorization: { ...authorization, multipath: {
-              ...authorization.multipath,
-              relays: authorization.paths.map((path) => path.node.endpoint),
-            } },
+            authorization: { paths: [authorization], multipath: null },
           });
           activeGeneration = generation;
           state = {
             status: "connected",
-            node: authorization.paths[0].node,
-            paths: authorization.paths.map((path) => path.node),
+            node: authorization.node,
+            paths: [authorization.node],
             routePolicy: input.routePolicy ?? null,
             leaseExpiresAt: authorization.lease_expires_at,
             error: null,

@@ -42,6 +42,13 @@ export async function registerVpnRoutes(app: FastifyInstance) {
        WHERE n.enabled = true AND n.status = 'online' AND n.country_code <> 'IR'
          AND n.last_seen_at > now() - interval '90 seconds'
          AND (n.capacity_peers = 0 OR n.current_peers < n.capacity_peers)
+         AND EXISTS (SELECT 1 FROM vpn_route_groups route
+           JOIN vpn_route_group_entries route_entry ON route_entry.group_id = route.id
+           JOIN vpn_nodes ingress ON ingress.id = route_entry.entry_node_id
+           WHERE route.gateway_node_id = n.id AND route.transport_mode = 'backpack'
+             AND route.enabled = true AND route.phase = 'active'
+             AND ingress.enabled = true AND ingress.status = 'online'
+             AND ingress.last_seen_at > now() - interval '90 seconds')
        ORDER BY load_percent, n.country_code, n.region, n.name`,
     );
     return { data: { nodes: result.rows } };
@@ -145,6 +152,7 @@ export async function registerVpnRoutes(app: FastifyInstance) {
       backpack_gateway_interface: string | null; backpack_entry_peer: string | null;
       backpack_gateway_peer: string | null;
       gateway_endpoint: string; entry_node_ids: string[];
+      entry_listen_ports: number[];
       node_ids: string[]; public_keys: string[]; client_cidrs: string[]; gateway_listen_port: number;
     }>(`SELECT g.id AS group_id, g.config_version::text, g.gateway_node_id,
                g.link_cidr::text, g.link_port, g.routing_table, g.phase, g.transport_mode,
@@ -153,6 +161,7 @@ export async function registerVpnRoutes(app: FastifyInstance) {
                host(g.backpack_gateway_peer) AS backpack_gateway_peer,
                gateway.public_endpoint AS gateway_endpoint,gateway.listen_port AS gateway_listen_port,
                array_agg(e.entry_node_id ORDER BY e.priority) AS entry_node_ids,
+               array_agg(n.listen_port ORDER BY e.priority) AS entry_listen_ports,
                array_agg(e.entry_node_id ORDER BY e.priority) || ARRAY[g.gateway_node_id] AS node_ids,
                array_agg(k.public_key ORDER BY e.priority) || ARRAY[gk.public_key] AS public_keys,
                array_agg(n.tunnel_cidr::text ORDER BY e.priority) AS client_cidrs
@@ -194,6 +203,11 @@ export async function registerVpnRoutes(app: FastifyInstance) {
         backpack_peer_ip: g.transport_mode === "backpack"
           ? (identity.nodeId === g.gateway_node_id ? g.backpack_gateway_peer : g.backpack_entry_peer)
           : null,
+        backpack_local_ip: g.transport_mode === "backpack"
+          ? (identity.nodeId === g.gateway_node_id ? g.backpack_entry_peer : g.backpack_gateway_peer)
+          : null,
+        public_ingress_port: identity.nodeId === g.gateway_node_id ? g.gateway_listen_port :
+          g.entry_listen_ports[g.entry_node_ids.indexOf(identity.nodeId)],
         link_address: `${ipv4Link(g.link_cidr, identity.nodeId === g.gateway_node_id ? 1 :
           g.entry_node_ids.indexOf(identity.nodeId) + 2)}/24`,
         gateway_link_ip: ipv4Link(g.link_cidr, 1), gateway_endpoint: g.gateway_endpoint,

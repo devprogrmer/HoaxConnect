@@ -11,7 +11,7 @@ const key = (c: string) => c.repeat(43) + "=";
 function fixture(): RouteGroup {
   const groupId = randomUUID();
   return { groupId, configVersion: "1", phase: "staging", transportMode: "wireguard",
-    backpackPeerIp: null, role: "entry",
+    backpackPeerIp: null, backpackLocalIp: null, publicIngressPort: 51820, role: "entry",
     interfaceName: `hcr${groupId.replace(/-/g, "").slice(0, 11)}`,
     linkAddress: "10.253.17.2/24", gatewayLinkIp: "10.253.17.1",
     gatewayEndpoint: "192.0.2.22:51820", linkPort: 51830, routingTable: 20101,
@@ -56,14 +56,14 @@ test("staging installs dedicated WG only, and withdrawal removes owned resources
 
 test("Backpack transport reuses an existing interface and never creates or deletes a second tunnel", async () => {
   const dir = await mkdtemp(join(tmpdir(), "hc-route-backpack-"));
-  const group = { ...fixture(), transportMode: "backpack" as const,
-    interfaceName: "bp0", backpackPeerIp: "10.10.0.2" };
+  const group = { ...fixture(), phase: "active" as const, transportMode: "backpack" as const,
+    interfaceName: "bp0", backpackPeerIp: "10.10.0.2", backpackLocalIp: "10.10.0.1" };
   const calls: string[] = [];
   const runner: CommandRunner = async (file, args) => {
     calls.push(`${file} ${args.join(" ")}`);
     return { stdout: "", stderr: "" };
   };
-  const transport = new RouteTransport(dir, "hcx0", "eth0", runner);
+  const transport = new RouteTransport(dir, "hcx0", "eth0", runner, async () => "1");
   try {
     await transport.reconcile([group]);
     assert.equal(await transport.health(group), true);
@@ -71,8 +71,32 @@ test("Backpack transport reuses an existing interface and never creates or delet
     assert.ok(calls.includes("ping -I bp0 -c 1 -W 2 10.10.0.2"));
     assert.ok(!calls.some((line) => line.startsWith("wg ")));
     assert.ok(!calls.some((line) => line === "ip link add dev bp0 type wireguard"));
+    assert.ok(calls.some((line) => line.includes("dnat ip to 10.10.0.2:51820")));
+    assert.ok(calls.some((line) => line.includes("snat ip to 10.10.0.1")));
+    assert.ok(calls.some((line) => line.includes("iifname eth0 oifname bp0")));
     await transport.withdraw();
     assert.ok(!calls.some((line) => line === "ip link del dev bp0"));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("Backpack gateway keeps WireGuard on egress and sends outer replies back through Iran", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "hc-route-backpack-gateway-"));
+  const group = { ...fixture(), phase: "active" as const, transportMode: "backpack" as const,
+    role: "gateway" as const, interfaceName: "bp0", backpackPeerIp: "10.10.0.1",
+    backpackLocalIp: "10.10.0.2", clientCidr: null };
+  const calls: string[] = [];
+  const runner: CommandRunner = async (file, args) => {
+    const command = `${file} ${args.join(" ")}`; calls.push(command);
+    if (command === "wg show hcx0 listen-port") return { stdout: "51820\n", stderr: "" };
+    return { stdout: "", stderr: "" };
+  };
+  const transport = new RouteTransport(dir, "hcx0", "eth0", runner, async () => "1");
+  try {
+    await transport.reconcile([group]);
+    assert.equal(await transport.health(group), true);
+    assert.ok(calls.includes("ip -4 route replace default via 10.10.0.1 dev bp0 table 20101"));
+    assert.ok(calls.includes("ip -4 rule add pref 30101 from 10.10.0.2/32 lookup 20101"));
+    assert.ok(!calls.some((line) => line.includes("dnat")));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

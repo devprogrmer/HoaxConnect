@@ -17,14 +17,9 @@ const APP = {
 
 function authorization(expiresAt = "2030-01-01T00:05:00.000Z") {
   return {
-    connection_group_id: "connection-group",
-    multipath: { session_id: "11111111-1111-4111-8111-111111111111", key: Buffer.alloc(32).toString("base64"), relay_port: 45921 },
-    paths: [
-      { vpn_session_id: "session-a", node: { id: "node-a", endpoint: "198.51.100.20:51820", public_key: SERVER_KEY },
-        client: { assigned_ip: "10.88.0.2", dns_servers: ["1.1.1.1"] }, lease_expires_at: expiresAt },
-      { vpn_session_id: "session-b", node: { id: "node-b", endpoint: "198.51.100.21:51820", public_key: `${"C".repeat(43)}=` },
-        client: { assigned_ip: "10.89.0.2", dns_servers: ["1.1.1.1"] }, lease_expires_at: expiresAt },
-    ],
+    vpn_session_id: "session-a",
+    node: { id: "egress-a", endpoint: "198.51.100.20:51820", public_key: SERVER_KEY },
+    client: { assigned_ip: "10.88.0.2", dns_servers: ["1.1.1.1"] },
     lease_expires_at: expiresAt,
   };
 }
@@ -33,7 +28,7 @@ test("connection authorizes and applies only selected executable paths", async (
   const calls = [];
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async (input) => {
+      authorize: async (input) => {
         calls.push(["authorize", input]);
         return authorization();
       },
@@ -55,20 +50,19 @@ test("connection authorizes and applies only selected executable paths", async (
 
   assert.equal(state.status, "connected");
   assert.equal(state.node.endpoint, "198.51.100.20:51820");
-  assert.equal(state.paths.length, 2);
+  assert.equal(state.paths.length, 1);
   assert.equal(calls[0][0], "authorize");
   assert.equal(calls[0][1].clientPublicKey, CLIENT_KEY);
   assert.equal(calls[0][1].countryCode, "DE");
   assert.equal(calls[0][1].region, "Frankfurt");
   assert.deepEqual(calls[1][1].applicationPaths, ["C:\\Games\\Game.exe"]);
-  assert.equal(calls[1][1].authorization.connection_group_id, "connection-group");
-  assert.deepEqual(calls[1][1].authorization.multipath.relays,
-    ["198.51.100.20:51820", "198.51.100.21:51820"]);
+  assert.equal(calls[1][1].authorization.paths[0].node.id, "egress-a");
+  assert.equal(calls[1][1].authorization.multipath, null);
 });
 
 test("connection refuses empty, non-selected and unsafe application inputs", async () => {
   const connection = createVpnConnection({
-    api: { authorizeMulti: async () => assert.fail(), disconnect: async () => ({}) },
+    api: { authorize: async () => assert.fail(), disconnect: async () => ({}) },
     service: { identity: async () => assert.fail(), connect: async () => assert.fail(), disconnect: async () => {} },
   });
 
@@ -94,7 +88,7 @@ test("local apply failure cleans local state and revokes the Backend lease", asy
   const calls = [];
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => authorization(),
+      authorize: async () => authorization(),
       disconnect: async () => calls.push("remote-disconnect"),
     },
     service: {
@@ -117,7 +111,7 @@ test("disconnect is idempotent and always cleans local policy", async () => {
   let remoteDisconnects = 0;
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => authorization(),
+      authorize: async () => authorization(),
       disconnect: async () => { remoteDisconnects += 1; },
     },
     service: {
@@ -142,7 +136,7 @@ test("lease expiry fails closed by disconnecting the local service", async () =>
   const localReasons = [];
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => authorization("2030-01-01T00:00:10.000Z"),
+      authorize: async () => authorization("2030-01-01T00:00:10.000Z"),
       disconnect: async () => ({}),
     },
     service: {
@@ -177,7 +171,7 @@ test("disconnect waits for a pending connect and revokes the resulting session",
   const gate = new Promise((resolve) => { release = resolve; });
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => { await gate; return authorization(); },
+      authorize: async () => { await gate; return authorization(); },
       disconnect: async () => { remoteDisconnects++; return { disconnected: true }; },
     },
     service: {
@@ -202,7 +196,7 @@ test("simultaneous disconnects revoke the active lease once", async () => {
   const gate = new Promise((resolve) => { release = resolve; });
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => authorization(),
+      authorize: async () => authorization(),
       disconnect: async () => { calls++; await gate; return { disconnected: true }; },
     },
     service: {
@@ -224,7 +218,7 @@ test("startup recovery force-cleans an orphaned service generation", async () =>
   const calls = [];
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => assert.fail(),
+      authorize: async () => assert.fail(),
       disconnect: async () => calls.push("remote-revoke"),
     },
     service: {
@@ -244,7 +238,7 @@ test("disconnect cleans local routing before a slow Backend revocation", async (
   const remoteGate = new Promise((resolve) => { releaseRemote = resolve; });
   const connection = createVpnConnection({
     api: {
-      authorizeMulti: async () => authorization(),
+      authorize: async () => authorization(),
       disconnect: async () => { calls.push("remote-start"); await remoteGate; },
     },
     service: {
