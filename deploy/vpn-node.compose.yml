@@ -8,6 +8,7 @@ services:
       - ALL
     cap_add:
       - NET_ADMIN
+      - NET_RAW
       - SETUID
       - SETGID
       - SETPCAP
