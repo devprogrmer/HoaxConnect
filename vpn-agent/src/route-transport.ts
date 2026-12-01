@@ -223,8 +223,12 @@ export class RouteTransport {
     if (group.role !== "gateway") return;
     const pref = String(group.routingTable + 10000);
     const existing = await this.show("ip", ["-4", "rule", "show"]);
+    // iproute2 normally renders a host selector without the explicit /32 that
+    // was supplied when the rule was created. Accept both canonical forms so
+    // the agent recognizes its own rule on the next reconciliation pass.
     const exact = existing.split("\n").some((line) => line.startsWith(`${pref}:`) &&
-      line.includes(`from ${group.backpackLocalIp}/32 lookup ${group.routingTable}`));
+      (line.includes(`from ${group.backpackLocalIp}/32 lookup ${group.routingTable}`) ||
+       line.includes(`from ${group.backpackLocalIp} lookup ${group.routingTable}`)));
     if (enable) {
       assert(!existing.split("\n").some((line) => line.startsWith(`${pref}:`) && !exact),
         "Backpack return rule priority belongs to another service");
