@@ -85,9 +85,13 @@ test("Backpack gateway keeps WireGuard on egress and sends outer replies back th
     role: "gateway" as const, interfaceName: "bp0", backpackPeerIp: "10.10.0.1",
     backpackLocalIp: "10.10.0.2", clientCidr: null };
   const calls: string[] = [];
+  let ruleInstalled = false;
   const runner: CommandRunner = async (file, args) => {
     const command = `${file} ${args.join(" ")}`; calls.push(command);
     if (command === "wg show hcx0 listen-port") return { stdout: "51820\n", stderr: "" };
+    if (command === "ip -4 rule show") return { stdout: ruleInstalled ?
+      "30101:\tfrom 10.10.0.2 lookup 20101\n" : "", stderr: "" };
+    if (command === "ip -4 rule add pref 30101 from 10.10.0.2/32 lookup 20101") ruleInstalled = true;
     return { stdout: "", stderr: "" };
   };
   const transport = new RouteTransport(dir, "hcx0", "eth0", runner, async () => "1");
@@ -96,6 +100,9 @@ test("Backpack gateway keeps WireGuard on egress and sends outer replies back th
     assert.equal(await transport.health(group), true);
     assert.ok(calls.includes("ip -4 route replace default via 10.10.0.1 dev bp0 table 20101"));
     assert.ok(calls.includes("ip -4 rule add pref 30101 from 10.10.0.2/32 lookup 20101"));
+    await transport.reconcile([group]);
+    assert.equal(calls.filter((line) => line ===
+      "ip -4 rule add pref 30101 from 10.10.0.2/32 lookup 20101").length, 1);
     assert.ok(!calls.some((line) => line.includes("dnat")));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
