@@ -539,7 +539,7 @@ function registerAuthIPC() {
   });
   const vpnConnection = createVpnConnection({
     api: {
-      authorizeMulti: (input) => authOwner.authorizeVpnMulti(input),
+      authorize: (input) => authOwner.authorizeVpn(input),
       disconnect: () => authOwner.disconnectVpn(),
     },
     service: createVpnServiceClient(),
